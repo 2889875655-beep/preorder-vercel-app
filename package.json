@@ -24,7 +24,7 @@
     "node": "^22.20.0 || >=24.5.0"
   },
   "dependencies": {
-    "@prisma/client": "^6.19.0","build": "react-router build",
+    "@prisma/client": "^6.19.0",
     "@react-router/dev": "7.18.2",
     "@react-router/fs-routes": "7.18.2",
     "@react-router/node": "7.18.2",
