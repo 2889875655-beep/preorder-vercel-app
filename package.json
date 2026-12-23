@@ -2,7 +2,8 @@
   "name": "app",
   "private": true,
   "scripts": {
-    "build": "prisma generate && prisma db push && react-router build",
+    "build": "prisma generate && react-router build",
+    "build:vercel": "prisma generate && prisma db push && react-router build",
     "dev": "shopify app dev",
     "config:link": "shopify app config link",
     "generate": "shopify app generate",
