@@ -1,0 +1,94 @@
+import { useLoaderData } from "react-router";
+import type { LoaderFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import { fetchProductionReport, filterReportByProductType, normalizeFilters } from "../lib/production-planning.server";
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const { admin } = await authenticate.admin(request);
+  const url = new URL(request.url);
+  const filters = normalizeFilters({
+    from: url.searchParams.get("from") || undefined,
+    to: url.searchParams.get("to") || undefined,
+    orderTag: url.searchParams.get("orderTag") || undefined,
+  });
+  const fullReport = await fetchProductionReport(admin, filters);
+  const selectedType = url.searchParams.get("productType") || "";
+  const report = filterReportByProductType(fullReport, selectedType || undefined);
+  return { report, availableProductTypes: fullReport.productTypes.map((row) => row.productType), selectedType };
+}
+
+function dateText(value: string) {
+  const [year, month, day] = value.split("-");
+  return `${year}年${month}月${day}日`;
+}
+
+export default function ProductionPlanningPage() {
+  const { report, availableProductTypes, selectedType } = useLoaderData<typeof loader>();
+  const exportUrl = `/app/production-planning-export?from=${encodeURIComponent(report.filters.from)}&to=${encodeURIComponent(report.filters.to)}${report.filters.orderTag ? `&orderTag=${encodeURIComponent(report.filters.orderTag)}` : ""}${selectedType ? `&productType=${encodeURIComponent(selectedType)}` : ""}`;
+
+  return (
+    <main className="pp-page">
+      <style>{styles}</style>
+      <header className="pp-header">
+        <div>
+          <p className="pp-eyebrow">SHOPIFY OPERATIONS</p>
+          <h1>预售生产排单</h1>
+          <p className="pp-muted">按 Product Type 自动归类订单，并汇总产品、SKU 与客户订购数量。</p>
+        </div>
+        <a className="pp-button pp-button-primary" href={exportUrl}>导出 Excel</a>
+      </header>
+
+      <form method="get" className="pp-filter">
+        <label>开始日期<input type="date" name="from" defaultValue={report.filters.from} required /></label>
+        <label>结束日期<input type="date" name="to" defaultValue={report.filters.to} required /></label>
+        <label>预售订单标签（可选）<input name="orderTag" placeholder="例如 PREORDER" defaultValue={report.filters.orderTag || ""} maxLength={64} /></label>
+        <label>产品分类筛选<select name="productType" defaultValue={selectedType}><option value="">全部 Product Type</option>{availableProductTypes.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+        <button className="pp-button" type="submit">应用筛选</button>
+      </form>
+
+      <section className="pp-metrics">
+        <Metric label="有效订单" value={report.orderCount.toLocaleString("zh-CN")} />
+        <Metric label="客户数" value={report.customerCount.toLocaleString("zh-CN")} />
+        <Metric label="待生产总数量" value={report.totalQuantity.toLocaleString("zh-CN")} />
+        <Metric label="商品品类" value={report.productTypes.length.toLocaleString("zh-CN")} />
+      </section>
+
+      {report.unclassifiedQuantity > 0 && (
+        <div className="pp-warning">有 {report.unclassifiedQuantity.toLocaleString("zh-CN")} 件商品没有设置 Product Type，已归入“未设置 Product Type”。建议在 Shopify 商品后台补齐分类。</div>
+      )}
+
+      <section className="pp-panel">
+        <div className="pp-panel-heading"><div><h2>产品分类汇总</h2><p>相同 Product Type 下的所有客户订单自动合并</p></div><span className="pp-count">{report.productTypes.length} 个品类</span></div>
+        <div className="pp-table-wrap"><table><thead><tr><th>Product Type</th><th>商品数</th><th>SKU 数</th><th>客户数</th><th>订单数</th><th className="pp-number">生产数量</th></tr></thead>
+          <tbody>{report.productTypes.length ? report.productTypes.map((row) => <tr key={row.productType}><td><strong>{row.productType}</strong></td><td>{row.productCount}</td><td>{row.skuCount}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+        </table></div>
+      </section>
+
+      <section className="pp-panel">
+        <div className="pp-panel-heading"><div><h2>产品 / SKU 明细</h2><p>同一商品的不同规格分开统计，避免混合生产数量</p></div></div>
+        <div className="pp-table-wrap"><table><thead><tr><th>Product Type</th><th>商品名称</th><th>规格</th><th>SKU</th><th>客户数</th><th>订单数</th><th className="pp-number">数量</th></tr></thead>
+          <tbody>{report.products.length ? report.products.map((row) => <tr key={`${row.productId}-${row.variantTitle}-${row.sku}`}><td>{row.productType}</td><td><strong>{row.productTitle}</strong></td><td>{row.variantTitle}</td><td>{row.sku}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+        </table></div>
+      </section>
+
+      <section className="pp-panel">
+        <div className="pp-panel-heading"><div><h2>客户订购分类明细</h2><p>保留客户与品类的对应关系，方便核对每位客户的 A / B / C 产品需求</p></div></div>
+        <div className="pp-table-wrap"><table><thead><tr><th>客户</th><th>Product Type</th><th>订单数</th><th className="pp-number">订购数量</th></tr></thead>
+          <tbody>{report.customerTypes.length ? report.customerTypes.map((row) => <tr key={`${row.customerId}-${row.productType}`}><td><strong>{row.customerName}</strong></td><td>{row.productType}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+        </table></div>
+      </section>
+      <footer className="pp-footer">统计区间：{dateText(report.filters.from)} 至 {dateText(report.filters.to)} · 已排除已取消订单 · 数量按 currentQuantity 计算</footer>
+    </main>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return <div className="pp-metric"><span>{label}</span><strong>{value}</strong></div>;
+}
+function EmptyRow() {
+  return <tr><td colSpan={7} className="pp-empty">当前筛选条件下没有可统计的订单。</td></tr>;
+}
+
+const styles = `
+.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
+`;

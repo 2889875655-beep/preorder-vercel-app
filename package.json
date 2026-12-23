@@ -32,6 +32,7 @@
     "@shopify/app-bridge-react": "^4.2.4",
     "@shopify/shopify-app-react-router": "^4.0.7",
     "@shopify/shopify-app-session-storage-prisma": "^11.0.7",
+    "exceljs": "^4.4.0",
     "isbot": "^5.1.31",
     "prisma": "^6.19.0",
     "react": "^18.3.1",
@@ -78,5 +79,12 @@
     "overrides": {
       "qs": "^6.16.0"
     }
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "prisma@6.19.3": true,
+    "@prisma/client@6.19.3": true,
+    "@prisma/engines@6.19.3": true,
+    "@parcel/watcher@2.6.0": true
   }
 }
