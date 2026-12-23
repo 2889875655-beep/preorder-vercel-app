@@ -1,10 +1,10 @@
 client_id = "578bb29610fe47113413cfd837e2e5d3"
 name = "preorder-production-planner"
-application_url = "https://example.com"
+application_url = "https://preorder-vercel-app.vercel.app"
 embedded = true
 
 [access_scopes]
 scopes = "read_orders,read_products"
 
 [auth]
-redirect_urls = ["https://example.com/auth/callback"]
+redirect_urls = ["https://preorder-vercel-app.vercel.app/auth/callback"]
