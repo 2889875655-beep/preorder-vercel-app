@@ -8,3 +8,10 @@ scopes = "read_orders,read_products"
 
 [auth]
 redirect_urls = ["https://preorder-vercel-app.vercel.app/auth/callback"]
+
+[webhooks]
+api_version = "2026-10"
+
+[[webhooks.subscriptions]]
+topics = ["app/uninstalled"]
+uri = "/webhooks"
