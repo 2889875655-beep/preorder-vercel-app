@@ -1,5 +1,5 @@
-client_id = "578bb29610fe47113413cfd837e2e5d3"
-name = "preorder-production-planner"
+client_id = "6cd85ddc7e3cf35b21b63656f4691364"
+name = "preorder-planner-client"
 application_url = "https://preorder-vercel-app.vercel.app"
 embedded = true
 
