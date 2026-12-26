@@ -8,6 +8,11 @@ type GraphqlClient = {
   graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response>;
 };
 
+export type RestSession = {
+  shop: string;
+  accessToken?: string;
+};
+
 export type ReportFilters = {
   from: string; // inclusive, YYYY-MM-DD
   to: string;   // inclusive, YYYY-MM-DD
@@ -214,9 +219,118 @@ async function fetchAllLineItems(admin: GraphqlClient, order: ShopifyOrder): Pro
   return items;
 }
 
+type RestLineItem = {
+  id: number;
+  title: string;
+  name: string;
+  quantity: number;
+  fulfillable_quantity?: number;
+  sku: string | null;
+  variant_title: string | null;
+  variant_id: number | null;
+  product_id: number | null;
+};
+
+type RestOrder = {
+  id: number;
+  name: string;
+  created_at: string;
+  cancelled_at: string | null;
+  customer: { id: number; first_name?: string; last_name?: string } | null;
+  line_items: RestLineItem[];
+};
+
+async function fetchRestOrders(
+  session: RestSession,
+  filters: ReportFilters,
+): Promise<ShopifyOrder[]> {
+  if (!session.accessToken) throw new Error("Shopify 会话缺少访问令牌。");
+  const baseUrl = `https://${session.shop}/admin/api/2026-10`;
+  const headers = { "X-Shopify-Access-Token": session.accessToken };
+  const url = new URL(`${baseUrl}/orders.json`);
+  url.searchParams.set("status", "any");
+  url.searchParams.set("created_at_min", `${filters.from}T00:00:00Z`);
+  url.searchParams.set("created_at_max", `${nextDate(filters.to)}T00:00:00Z`);
+  url.searchParams.set("limit", "250");
+  if (filters.orderTag) url.searchParams.set("tag", filters.orderTag);
+
+  const response = await fetch(url, { headers });
+  if (!response.ok) throw new Error(`Shopify REST 请求失败（HTTP ${response.status}）。`);
+  const body = await response.json() as { orders?: RestOrder[] };
+
+  const productIds = [...new Set((body.orders || []).flatMap((order) =>
+    order.line_items.map((item) => item.product_id).filter((id): id is number => id !== null),
+  ))];
+  const products = new Map<string, { id: string; title: string; productType: string | null }>();
+  for (let index = 0; index < productIds.length; index += 50) {
+    const productUrl = new URL(`${baseUrl}/products.json`);
+    productUrl.searchParams.set("ids", productIds.slice(index, index + 50).join(","));
+    productUrl.searchParams.set("fields", "id,title,product_type");
+    const productResponse = await fetch(productUrl, { headers });
+    if (!productResponse.ok) throw new Error(`Shopify 商品读取失败（HTTP ${productResponse.status}）。`);
+    const productBody = await productResponse.json() as {
+      products?: Array<{ id: number; title: string; product_type: string | null }>;
+    };
+    for (const product of productBody.products || []) {
+      products.set(String(product.id), {
+        id: `gid://shopify/Product/${product.id}`,
+        title: product.title,
+        productType: product.product_type,
+      });
+    }
+  }
+
+  return (body.orders || [])
+    .filter((order) => !order.cancelled_at)
+    .map((order) => {
+      const customerName = [order.customer?.first_name, order.customer?.last_name]
+        .filter(Boolean)
+        .join(" ");
+      return {
+        id: `gid://shopify/Order/${order.id}`,
+        name: order.name,
+        createdAt: order.created_at,
+        cancelledAt: order.cancelled_at,
+        displayFinancialStatus: null,
+        customer: order.customer ? {
+          id: `gid://shopify/Customer/${order.customer.id}`,
+          displayName: customerName || `客户 ${order.customer.id}`,
+        } : null,
+        lineItems: {
+          edges: order.line_items.map((item) => {
+            const product = item.product_id ? products.get(String(item.product_id)) : undefined;
+            return {
+              node: {
+                id: `gid://shopify/LineItem/${item.id}`,
+                title: item.title,
+                name: item.name,
+                quantity: item.quantity,
+                currentQuantity: item.fulfillable_quantity ?? item.quantity,
+                sku: item.sku,
+                variantTitle: item.variant_title,
+                variant: item.variant_id ? {
+                  id: `gid://shopify/ProductVariant/${item.variant_id}`,
+                  title: item.variant_title || "默认规格",
+                  sku: item.sku,
+                } : null,
+                product: product || (item.product_id ? {
+                  id: `gid://shopify/Product/${item.product_id}`,
+                  title: item.title,
+                  productType: null,
+                } : null),
+              },
+            };
+          }),
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+    });
+}
+
 export async function fetchProductionReport(
   admin: GraphqlClient,
   rawFilters: Partial<ReportFilters>,
+  restSession?: RestSession,
 ): Promise<ProductionReport> {
   const filters = normalizeFilters(rawFilters);
   const query = searchQuery(filters);
@@ -225,16 +339,22 @@ export async function fetchProductionReport(
   let cursor: string | null = null;
 
   // Conservative page sizes keep nested order/line-item queries within Shopify cost limits.
-  while (hasNext) {
-    const response = await admin.graphql(ORDERS_QUERY, {
-      variables: { first: 10, after: cursor, query },
-    });
-    const json = await readJson<{ data?: { orders: { edges: OrderEdge[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } }>(response);
-    const connection = json.data?.orders;
-    if (!connection) throw new Error("Shopify 未返回订单数据，请检查应用权限和 API 配置。");
-    orders.push(...connection.edges.map((edge) => edge.node));
-    hasNext = connection.pageInfo.hasNextPage;
-    cursor = connection.pageInfo.endCursor;
+  try {
+    while (hasNext) {
+      const response = await admin.graphql(ORDERS_QUERY, {
+        variables: { first: 10, after: cursor, query },
+      });
+      const json = await readJson<{ data?: { orders: { edges: OrderEdge[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } } } }>(response);
+      const connection = json.data?.orders;
+      if (!connection) throw new Error("Shopify 未返回订单数据，请检查应用权限和 API 配置。");
+      orders.push(...connection.edges.map((edge) => edge.node));
+      hasNext = connection.pageInfo.hasNextPage;
+      cursor = connection.pageInfo.endCursor;
+    }
+  } catch (error) {
+    if (!restSession) throw error;
+    console.error("Admin GraphQL unavailable, falling back to REST:", error);
+    orders.push(...await fetchRestOrders(restSession, filters));
   }
 
   const includedOrders = orders.filter((order) => !order.cancelledAt);
