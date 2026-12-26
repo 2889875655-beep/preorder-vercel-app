@@ -98,7 +98,7 @@ export type ProductionReport = {
 
 const ORDERS_QUERY = `#graphql
   query ProductionPlannerOrders($first: Int!, $after: String, $query: String!) {
-    orders(first: $first, after: $after, query: $query, sortKey: CREATED_AT) {
+    orders(first: $first, after: $after, query: $query) {
       edges {
         cursor
         node {
