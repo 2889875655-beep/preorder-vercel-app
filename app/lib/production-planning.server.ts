@@ -107,7 +107,6 @@ const ORDERS_QUERY = `#graphql
           createdAt
           cancelledAt
           displayFinancialStatus
-          customer { id displayName }
           lineItems(first: 25) {
             edges {
               node {
@@ -129,7 +128,7 @@ const ORDERS_QUERY = `#graphql
       pageInfo { hasNextPage endCursor }
     }
   }
-`;
+}`;
 
 const MORE_LINE_ITEMS_QUERY = `#graphql
   query ProductionPlannerMoreLineItems($id: ID!, $first: Int!, $after: String) {
