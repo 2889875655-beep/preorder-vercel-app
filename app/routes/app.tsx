@@ -17,8 +17,6 @@ export default function App() {
   return (
     <AppProvider apiKey={apiKey}>
       <s-app-nav>
-        <s-link href={`/app${location.search}`}>Home</s-link>
-        <s-link href={`/app/additional${location.search}`}>Additional page</s-link>
         <s-link href={`/app/production-planning${location.search}`}>预售生产排单</s-link>
       </s-app-nav>
       <Outlet />
