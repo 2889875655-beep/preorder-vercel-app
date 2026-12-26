@@ -105,8 +105,6 @@ const ORDERS_QUERY = `#graphql
           id
           name
           createdAt
-          cancelledAt
-          displayFinancialStatus
           lineItems(first: 25) {
             edges {
               node {
@@ -115,8 +113,6 @@ const ORDERS_QUERY = `#graphql
                 name
                 quantity
                 currentQuantity
-                sku
-                variantTitle
                 variant { id title sku }
                 product { id title productType }
               }
