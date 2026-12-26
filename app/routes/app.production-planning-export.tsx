@@ -4,12 +4,15 @@ import { authenticate } from "../shopify.server";
 import { fetchProductionReport, filterReportByProductType } from "../lib/production-planning.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
-  const { admin } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const url = new URL(request.url);
   const report = await fetchProductionReport(admin, {
     from: url.searchParams.get("from") || undefined,
     to: url.searchParams.get("to") || undefined,
     orderTag: url.searchParams.get("orderTag") || undefined,
+  }, {
+    shop: session.shop,
+    accessToken: session.accessToken,
   });
   const selectedType = url.searchParams.get("productType") || undefined;
   const data = filterReportByProductType(report, selectedType);

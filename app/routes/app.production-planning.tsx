@@ -63,22 +63,25 @@ export default function ProductionPlanningPage() {
       <section className="pp-panel">
         <div className="pp-panel-heading"><div><h2>产品分类汇总</h2><p>相同 Product Type 下的所有客户订单自动合并</p></div><span className="pp-count">{report.productTypes.length} 个品类</span></div>
         <div className="pp-table-wrap"><table><thead><tr><th>Product Type</th><th>商品数</th><th>SKU 数</th><th>客户数</th><th>订单数</th><th className="pp-number">生产数量</th></tr></thead>
-          <tbody>{report.productTypes.length ? report.productTypes.map((row) => <tr key={row.productType}><td><strong>{row.productType}</strong></td><td>{row.productCount}</td><td>{row.skuCount}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+          <tbody>{report.productTypes.length ? report.productTypes.slice(0, 30).map((row) => <tr key={row.productType}><td><strong>{row.productType}</strong></td><td>{row.productCount}</td><td>{row.skuCount}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
         </table></div>
+        {report.productTypes.length > 30 && <CollapsedTable title="产品分类" rows={report.productTypes.slice(30)} type="productTypes" />}
       </section>
 
       <section className="pp-panel">
         <div className="pp-panel-heading"><div><h2>产品 / SKU 明细</h2><p>同一商品的不同规格分开统计，避免混合生产数量</p></div></div>
         <div className="pp-table-wrap"><table><thead><tr><th>Product Type</th><th>商品名称</th><th>规格</th><th>SKU</th><th>客户数</th><th>订单数</th><th className="pp-number">数量</th></tr></thead>
-          <tbody>{report.products.length ? report.products.map((row) => <tr key={`${row.productId}-${row.variantTitle}-${row.sku}`}><td>{row.productType}</td><td><strong>{row.productTitle}</strong></td><td>{row.variantTitle}</td><td>{row.sku}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+          <tbody>{report.products.length ? report.products.slice(0, 30).map((row) => <tr key={`${row.productId}-${row.variantTitle}-${row.sku}`}><td>{row.productType}</td><td><strong>{row.productTitle}</strong></td><td>{row.variantTitle}</td><td>{row.sku}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
         </table></div>
+        {report.products.length > 30 && <CollapsedTable title="产品 / SKU 明细" rows={report.products.slice(30)} type="products" />}
       </section>
 
       <section className="pp-panel">
         <div className="pp-panel-heading"><div><h2>客户订购分类明细</h2><p>保留客户与品类的对应关系，方便核对每位客户的 A / B / C 产品需求</p></div></div>
         <div className="pp-table-wrap"><table><thead><tr><th>客户</th><th>Product Type</th><th>订单数</th><th className="pp-number">订购数量</th></tr></thead>
-          <tbody>{report.customerTypes.length ? report.customerTypes.map((row) => <tr key={`${row.customerId}-${row.productType}`}><td><strong>{row.customerName}</strong></td><td>{row.productType}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
+          <tbody>{report.customerTypes.length ? report.customerTypes.slice(0, 30).map((row) => <tr key={`${row.customerId}-${row.productType}`}><td><strong>{row.customerName}</strong></td><td>{row.productType}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>) : <EmptyRow />}</tbody>
         </table></div>
+        {report.customerTypes.length > 30 && <CollapsedTable title="客户订购分类明细" rows={report.customerTypes.slice(30)} type="customerTypes" />}
       </section>
       <footer className="pp-footer">统计区间：{dateText(report.filters.from)} 至 {dateText(report.filters.to)} · 已排除已取消订单 · 数量按 currentQuantity 计算</footer>
     </main>
@@ -92,6 +95,37 @@ function EmptyRow() {
   return <tr><td colSpan={7} className="pp-empty">当前筛选条件下没有可统计的订单。</td></tr>;
 }
 
+type CollapsedRow =
+  | { productType: string; productCount: number; skuCount: number; customerCount: number; orderCount: number; quantity: number }
+  | { productType: string; productId: string; productTitle: string; variantTitle: string; sku: string; customerCount: number; orderCount: number; quantity: number }
+  | { customerId: string; customerName: string; productType: string; orderCount: number; quantity: number };
+
+function CollapsedTable({ title, rows, type }: { title: string; rows: CollapsedRow[]; type: "productTypes" | "products" | "customerTypes" }) {
+  return (
+    <details className="pp-collapsed">
+      <summary>展开其余 {rows.length} 条{title}</summary>
+      <div className="pp-table-wrap">
+        <table>
+          {type === "productTypes" && <thead><tr><th>Product Type</th><th>商品数</th><th>SKU 数</th><th>客户数</th><th>订单数</th><th className="pp-number">生产数量</th></tr></thead>}
+          {type === "products" && <thead><tr><th>Product Type</th><th>商品名称</th><th>规格</th><th>SKU</th><th>客户数</th><th>订单数</th><th className="pp-number">数量</th></tr></thead>}
+          {type === "customerTypes" && <thead><tr><th>客户</th><th>Product Type</th><th>订单数</th><th className="pp-number">订购数量</th></tr></thead>}
+          <tbody>
+            {type === "productTypes" && rows.map((row) => "productCount" in row && (
+              <tr key={row.productType}><td><strong>{row.productType}</strong></td><td>{row.productCount}</td><td>{row.skuCount}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>
+            ))}
+            {type === "products" && rows.map((row) => "productId" in row && (
+              <tr key={`${row.productId}-${row.variantTitle}-${row.sku}`}><td>{row.productType}</td><td><strong>{row.productTitle}</strong></td><td>{row.variantTitle}</td><td>{row.sku}</td><td>{row.customerCount}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>
+            ))}
+            {type === "customerTypes" && rows.map((row) => "customerId" in row && (
+              <tr key={`${row.customerId}-${row.productType}`}><td><strong>{row.customerName}</strong></td><td>{row.productType}</td><td>{row.orderCount}</td><td className="pp-number pp-quantity">{row.quantity.toLocaleString("zh-CN")}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 const styles = `
-.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
+.pp-collapsed{border-top:1px solid #eceeef}.pp-collapsed summary{padding:12px 16px;color:#2c6ecb;font-size:13px;font-weight:650;cursor:pointer;list-style-position:inside}.pp-collapsed[open] summary{border-bottom:1px solid #eceeef}.pp-collapsed .pp-table-wrap{max-height:420px;overflow:auto}.pp-collapsed table{min-width:700px}.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
 `;
