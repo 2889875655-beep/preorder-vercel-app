@@ -27,7 +27,6 @@ function dateText(value: string) {
 
 export default function ProductionPlanningPage() {
   const { report, availableProductTypes, selectedType } = useLoaderData<typeof loader>();
-  const exportUrl = `/app/production-planning-export?from=${encodeURIComponent(report.filters.from)}&to=${encodeURIComponent(report.filters.to)}${report.filters.orderTag ? `&orderTag=${encodeURIComponent(report.filters.orderTag)}` : ""}${selectedType ? `&productType=${encodeURIComponent(selectedType)}` : ""}`;
 
   return (
     <main className="pp-page">
@@ -55,15 +54,20 @@ export default function ProductionPlanningPage() {
             event.preventDefault();
             const form = event.currentTarget;
             const formData = new FormData(form);
+            const selectedSheets = formData.getAll("sheets");
+            if (selectedSheets.length === 0) {
+              alert("请至少选择一个导出工作表");
+              return;
+            }
             const params = new URLSearchParams();
             params.set("from", report.filters.from);
             params.set("to", report.filters.to);
             if (report.filters.orderTag) params.set("orderTag", report.filters.orderTag);
             if (selectedType) params.set("productType", selectedType);
-            for (const sheet of formData.getAll("sheets")) params.append("sheets", String(sheet));
+            for (const sheet of selectedSheets) params.append("sheets", String(sheet));
             params.set("range", String(formData.get("range") || "all"));
 
-            fetch(`${exportUrl}&${params.toString()}`)
+            fetch(`/app/production-planning-export?${params.toString()}`)
               .then(async (response) => {
                 if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
                 const blob = await response.blob();
