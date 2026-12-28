@@ -3,6 +3,12 @@
  * quantities per product colour x size for factory production.
  */
 
+import { buildSizeMatrices } from "./order-sheet";
+import type { SizeMatrix } from "./order-sheet";
+
+export { buildSizeMatrices };
+export type { SizeMatrix };
+
 type GraphqlClient = {
   graphql: (query: string, options?: { variables?: Record<string, unknown> }) => Promise<Response>;
 };
@@ -62,16 +68,6 @@ export type SheetOrder = {
   financialStatus: string;
   quantity: number;
   products: string[];
-};
-
-export type SizeMatrix = {
-  productId: string;
-  productTitle: string;
-  sizeColumns: string[];
-  rows: Array<{ color: string; cells: Record<string, number>; total: number }>;
-  orderCount: number;
-  columnTotals: Record<string, number>;
-  grandTotal: number;
 };
 
 export type SheetReport = {
@@ -138,7 +134,6 @@ const MORE_LINE_ITEMS_QUERY = `#graphql
 
 const COLOR_OPTION = /colou?r|颜色|顏色|色彩/i;
 const SIZE_OPTION = /size|尺寸|尺码|尺碼|码数|碼數|尺数|尺數/i;
-const SIZE_ORDER = ["3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
 const SIZE_TOKEN = /^(?:[2-6]X?[SLM]|XS|S|M|L|XL|XXL|XXXL|均码|均碼|ONESIZE|ONLYSIZE|FREESIZE)$/i;
 
 function isValidDate(value: string): boolean {
@@ -149,15 +144,6 @@ function nextDate(date: string): string {
   const value = new Date(`${date}T00:00:00Z`);
   value.setUTCDate(value.getUTCDate() + 1);
   return value.toISOString().slice(0, 10);
-}
-
-function normalizeSize(value: string): string {
-  return value.split("/")[0].trim().toUpperCase();
-}
-
-function sizeRank(value: string): number {
-  const index = SIZE_ORDER.indexOf(normalizeSize(value));
-  return index === -1 ? SIZE_ORDER.length : index;
 }
 
 function looksLikeSize(value: string): boolean {
@@ -263,58 +249,6 @@ function searchQuery(filters: SheetFilters): string {
     `created_at:>=${filters.from}`,
     `created_at:<${nextDate(filters.to)}`,
   ].join(" ");
-}
-
-export function buildSizeMatrices(lines: SheetLine[]): SizeMatrix[] {
-  const products = new Map<string, {
-    productTitle: string;
-    colors: Map<string, Map<string, number>>;
-    sizes: Set<string>;
-    orders: Set<string>;
-  }>();
-
-  for (const line of lines) {
-    const product = products.get(line.productId) || {
-      productTitle: line.productTitle,
-      colors: new Map<string, Map<string, number>>(),
-      sizes: new Set<string>(),
-      orders: new Set<string>(),
-    };
-    const color = line.color || "未标注颜色";
-    const size = line.size || "未标注尺码";
-    const cells = product.colors.get(color) || new Map<string, number>();
-    cells.set(size, (cells.get(size) || 0) + line.quantity);
-    product.colors.set(color, cells);
-    product.sizes.add(size);
-    product.orders.add(line.orderId);
-    products.set(line.productId, product);
-  }
-
-  return [...products.entries()].map(([productId, product]) => {
-    const sizeColumns = [...product.sizes].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
-    const rows = [...product.colors.entries()].map(([color, cells]) => {
-      const values: Record<string, number> = {};
-      let total = 0;
-      for (const size of sizeColumns) {
-        values[size] = cells.get(size) || 0;
-        total += values[size];
-      }
-      return { color, cells: values, total };
-    });
-    const columnTotals: Record<string, number> = {};
-    for (const size of sizeColumns) {
-      columnTotals[size] = rows.reduce((sum, row) => sum + row.cells[size], 0);
-    }
-    return {
-      productId,
-      productTitle: product.productTitle,
-      sizeColumns,
-      rows,
-      orderCount: product.orders.size,
-      columnTotals,
-      grandTotal: rows.reduce((sum, row) => sum + row.total, 0),
-    };
-  }).sort((a, b) => b.grandTotal - a.grandTotal || a.productTitle.localeCompare(b.productTitle));
 }
 
 export async function fetchOrderSheet(

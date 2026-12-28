@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
-import { useLoaderData } from "react-router";
+import { Form, useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { buildSizeMatrices, fetchOrderSheet, normalizeFilters, selectLinesByOrders } from "../lib/order-sheet.server";
+import { buildSizeMatrices } from "../lib/order-sheet";
+import { fetchOrderSheet, normalizeFilters } from "../lib/order-sheet.server";
 import type { SheetReport } from "../lib/order-sheet.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
@@ -27,17 +28,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     loadError = error instanceof Error ? error.message : "读取订单失败。";
   }
 
-  const selectedOrderIds = url.searchParams.getAll("orderId").filter(Boolean);
-  const selectedLines = selectLinesByOrders(report, selectedOrderIds);
   return {
     report: {
       ...report,
       orders: report.orders.map((order) => ({ ...order, createdAt: order.createdAt.slice(0, 10) })),
     },
     loadError,
-    selectedOrderIds,
-    matrices: buildSizeMatrices(selectedLines),
-    selectedQuantity: selectedLines.reduce((sum, line) => sum + line.quantity, 0),
   };
 }
 
@@ -66,22 +62,31 @@ function isUnpaid(status: string) {
 }
 
 export default function OrderSheetsPage() {
-  const { report, loadError, selectedOrderIds, matrices, selectedQuantity } = useLoaderData<typeof loader>();
-  const [selected, setSelected] = useState<string[]>(selectedOrderIds);
+  const { report, loadError } = useLoaderData<typeof loader>();
+  const [selected, setSelected] = useState<string[]>([]);
 
   const allIds = useMemo(() => report.orders.map((order) => order.id), [report.orders]);
   const allChecked = allIds.length > 0 && selected.length === allIds.length;
 
+  const selectedLines = useMemo(() => {
+    if (selected.length === 0) return [];
+    const wanted = new Set(selected);
+    const orders = new Map(report.orders.map((order) => [order.id, order]));
+    return report.lines
+      .filter((line) => wanted.has(line.orderId))
+      .map((line) => ({
+        ...line,
+        createdAt: orders.get(line.orderId)?.createdAt || "",
+        customerName: orders.get(line.orderId)?.customerName || "—",
+      }));
+  }, [report.lines, report.orders, selected]);
+
+  const matrices = useMemo(() => buildSizeMatrices(selectedLines), [selectedLines]);
+  const selectedQuantity = selectedLines.reduce((sum, line) => sum + line.quantity, 0);
+  const selectedOrderCount = new Set(selectedLines.map((line) => line.orderId)).size;
+
   const toggle = (id: string, checked: boolean) => {
     setSelected((current) => checked ? [...new Set([...current, id])] : current.filter((value) => value !== id));
-  };
-
-  const exportUrl = (orderIds: string[]) => {
-    const params = new URLSearchParams();
-    params.set("from", report.filters.from);
-    params.set("to", report.filters.to);
-    orderIds.forEach((id) => params.append("orderId", id));
-    return `/app/order-sheets-export?${params.toString()}`;
   };
 
   const downloadExcel = () => {
@@ -89,7 +94,11 @@ export default function OrderSheetsPage() {
       alert("请至少勾选一个订单");
       return;
     }
-    fetch(exportUrl(selected))
+    const params = new URLSearchParams();
+    params.set("from", report.filters.from);
+    params.set("to", report.filters.to);
+    selected.forEach((id) => params.append("orderId", id));
+    fetch(`/app/order-sheets-export?${params.toString()}`)
       .then(async (response) => {
         if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
         const blob = await response.blob();
@@ -112,7 +121,7 @@ export default function OrderSheetsPage() {
         <div>
           <p className="os-eyebrow">ORDER SHEET</p>
           <h1>订单生产汇总</h1>
-          <p className="os-muted">按日期区间筛选订单，勾选后导出各产品「颜色 × 尺码」生产数量表，可直接发给工厂。</p>
+          <p className="os-muted">按日期区间筛选订单，勾选后自动汇总各产品「颜色 × 尺码」数量，可打印或导出 Excel 发给工厂。</p>
         </div>
         <div className="os-header-actions">
           <button type="button" className="os-button" onClick={() => window.print()} disabled={matrices.length === 0}>打印 / 存 PDF</button>
@@ -120,12 +129,12 @@ export default function OrderSheetsPage() {
         </div>
       </header>
 
-      <form method="get" className="os-filter">
+      <Form method="get" className="os-filter">
         <label>开始日期<input type="date" name="from" defaultValue={report.filters.from} required /></label>
         <label>结束日期<input type="date" name="to" defaultValue={report.filters.to} required /></label>
         <button type="submit" className="os-button">应用筛选</button>
-        <span className="os-filter-hint">仅统计该区间内未取消的订单；筛选会清空已勾选订单。</span>
-      </form>
+        <span className="os-filter-hint">仅统计该区间内未取消的订单；修改日期后已勾选订单会清空。</span>
+      </Form>
 
       {loadError && <div className="os-warning">读取订单数据出错：{loadError}</div>}
 
@@ -140,77 +149,104 @@ export default function OrderSheetsPage() {
         <div className="os-panel-heading">
           <div>
             <h2>订单列表</h2>
-            <p>与 tauroc-order-sheet 相同的订单信息，勾选需要合并生产的订单。</p>
+            <p>与 tauroc-order-sheet 相同的订单信息；勾选订单后下方即时生成生产汇总，导出含「订单清单 + 订单明细 + 每商品生产单」。</p>
           </div>
           <span className="os-count">已选 {selected.length} 单</span>
         </div>
 
-        <form method="get" className="os-order-form">
-          <input type="hidden" name="from" value={report.filters.from} />
-          <input type="hidden" name="to" value={report.filters.to} />
-          {selected.map((id) => <input key={id} type="hidden" name="orderId" value={id} />)}
+        <div className="os-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th className="os-check">
+                  <input
+                    type="checkbox"
+                    aria-label="全选"
+                    checked={allChecked}
+                    onChange={(event) => setSelected(event.currentTarget.checked ? allIds : [])}
+                  />
+                </th>
+                <th>Order</th>
+                <th>Date</th>
+                <th>Customer</th>
+                <th className="os-number">Total</th>
+                <th>Payment</th>
+                <th>商品</th>
+                <th className="os-number">件数</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.orders.length ? report.orders.map((order) => (
+                <tr key={order.id} className={selected.includes(order.id) ? "os-row-selected" : undefined}>
+                  <td className="os-check">
+                    <input
+                      type="checkbox"
+                      aria-label={`选择订单 ${order.name}`}
+                      checked={selected.includes(order.id)}
+                      onChange={(event) => toggle(order.id, event.currentTarget.checked)}
+                    />
+                  </td>
+                  <td><strong>{order.name}</strong></td>
+                  <td>{order.createdAt}</td>
+                  <td>{order.customerName}</td>
+                  <td className="os-number">{money(order.totalAmount, order.currencyCode)}</td>
+                  <td><span className={isUnpaid(order.financialStatus) ? "os-badge os-badge-pending" : "os-badge"}>{paymentLabel(order.financialStatus)}</span></td>
+                  <td className="os-products" title={order.products.join("、")}>
+                    {order.products.slice(0, 2).join("、")}{order.products.length > 2 ? ` 等 ${order.products.length} 款` : ""}
+                  </td>
+                  <td className="os-number os-quantity">{order.quantity}</td>
+                </tr>
+              )) : <tr><td colSpan={8} className="os-empty">该日期区间内没有订单。</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        <div className="os-order-actions">
+          <button type="button" className="os-button os-button-primary" onClick={downloadExcel} disabled={selected.length === 0}>导出 Excel</button>
+          <button type="button" className="os-button" onClick={() => window.print()} disabled={matrices.length === 0}>打印 / 存 PDF</button>
+          <button type="button" className="os-button" onClick={() => setSelected([])} disabled={selected.length === 0}>清空勾选</button>
+          <span className="os-order-state">已勾选 {selected.length} 单 · {selectedQuantity.toLocaleString("zh-CN")} 件 · {matrices.length} 个商品</span>
+        </div>
+      </section>
+
+      {selectedLines.length > 0 && (
+        <section className="os-panel">
+          <div className="os-panel-heading">
+            <div>
+              <h2>已选订单商品明细</h2>
+              <p>客户实际购买的商品、颜色、尺码与数量；导出 Excel 时会同时生成这张「订单明细」表。</p>
+            </div>
+            <span className="os-count">{selectedLines.length} 行 · {selectedQuantity.toLocaleString("zh-CN")} 件</span>
+          </div>
           <div className="os-table-wrap">
             <table>
               <thead>
-                <tr>
-                  <th className="os-check">
-                    <input
-                      type="checkbox"
-                      aria-label="全选"
-                      checked={allChecked}
-                      onChange={(event) => setSelected(event.currentTarget.checked ? allIds : [])}
-                    />
-                  </th>
-                  <th>Order</th>
-                  <th>Date</th>
-                  <th>Customer</th>
-                  <th className="os-number">Total</th>
-                  <th>Payment</th>
-                  <th>商品</th>
-                  <th className="os-number">件数</th>
-                </tr>
+                <tr><th>Order</th><th>Date</th><th>Customer</th><th>商品</th><th>颜色</th><th>尺码</th><th className="os-number">数量</th><th>SKU</th></tr>
               </thead>
               <tbody>
-                {report.orders.length ? report.orders.map((order) => (
-                  <tr key={order.id} className={selected.includes(order.id) ? "os-row-selected" : undefined}>
-                    <td className="os-check">
-                      <input
-                        type="checkbox"
-                        value={order.id}
-                        aria-label={`选择订单 ${order.name}`}
-                        checked={selected.includes(order.id)}
-                        onChange={(event) => toggle(order.id, event.currentTarget.checked)}
-                      />
-                    </td>
-                    <td><strong>{order.name}</strong></td>
-                    <td>{order.createdAt}</td>
-                    <td>{order.customerName}</td>
-                    <td className="os-number">{money(order.totalAmount, order.currencyCode)}</td>
-                    <td><span className={isUnpaid(order.financialStatus) ? "os-badge os-badge-pending" : "os-badge"}>{paymentLabel(order.financialStatus)}</span></td>
-                    <td className="os-products" title={order.products.join("、")}>
-                      {order.products.slice(0, 2).join("、")}{order.products.length > 2 ? ` 等 ${order.products.length} 款` : ""}
-                    </td>
-                    <td className="os-number os-quantity">{order.quantity}</td>
+                {selectedLines.map((line) => (
+                  <tr key={`${line.orderId}-${line.productId}-${line.variantTitle}-${line.sku}`}>
+                    <td><strong>{line.orderName}</strong></td>
+                    <td>{line.createdAt}</td>
+                    <td>{line.customerName}</td>
+                    <td>{line.productTitle}</td>
+                    <td>{line.color || "未标注颜色"}</td>
+                    <td>{line.size || "未标注尺码"}</td>
+                    <td className="os-number os-quantity">{line.quantity}</td>
+                    <td>{line.sku || "—"}</td>
                   </tr>
-                )) : <tr><td colSpan={8} className="os-empty">该日期区间内没有订单。</td></tr>}
+                ))}
               </tbody>
             </table>
           </div>
-          <div className="os-order-actions">
-            <button type="submit" className="os-button os-button-primary" disabled={selected.length === 0}>生成生产汇总</button>
-            <button type="button" className="os-button" onClick={downloadExcel} disabled={selected.length === 0}>导出 Excel</button>
-            <button type="button" className="os-button" onClick={() => setSelected([])} disabled={selected.length === 0}>清空勾选</button>
-            <span className="os-order-state">勾选后点「生成生产汇总」刷新下方预览，再打印或导出。</span>
-          </div>
-        </form>
-      </section>
+        </section>
+      )}
 
       {matrices.length > 0 && (
         <section className="os-sheet">
           <div className="os-sheet-toolbar">
             <div>
               <strong>生产单预览</strong>
-              <span>{selectedOrderIds.length} 单合并 · {selectedQuantity.toLocaleString("zh-CN")} 件 · {matrices.length} 个商品 · 每商品一页</span>
+              <span>{selectedOrderCount} 单合并 · {selectedQuantity.toLocaleString("zh-CN")} 件 · {matrices.length} 个商品 · 每商品一页</span>
             </div>
             <button type="button" className="os-button" onClick={() => window.print()}>打印 / 存 PDF</button>
           </div>
@@ -219,7 +255,7 @@ export default function OrderSheetsPage() {
               <div className="os-sheet-bar">
                 <span className="os-sheet-badge">PRODUCTION ORDER</span>
                 <span className="os-sheet-note">MADE TO ORDER · SHIPS WHEN THE BATCH IS READY</span>
-                <span className="os-sheet-no">{selectedOrderIds.length} 单合并 · {report.filters.to}</span>
+                <span className="os-sheet-no">{matrix.orderCount} 单合并 · {report.filters.to}</span>
               </div>
               <h3 className="os-sheet-title">{matrix.productTitle} production</h3>
               <table>

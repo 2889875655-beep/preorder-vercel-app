@@ -5,6 +5,15 @@ import { buildSizeMatrices, fetchOrderSheet, selectLinesByOrders } from "../lib/
 
 const HEADER_FILL: ExcelJS.Fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF202A44" } };
 
+function styleTableHeader(sheet: ExcelJS.Worksheet, columnCount: number, lastDataRow: number) {
+  const header = sheet.getRow(1);
+  header.font = { bold: true, color: { argb: "FFFFFFFF" } };
+  header.fill = HEADER_FILL;
+  header.height = 22;
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  sheet.autoFilter = { from: "A1", to: `${sheet.getColumn(columnCount).letter}${Math.max(1, lastDataRow)}` };
+}
+
 export async function loader({ request }: LoaderFunctionArgs) {
   const { admin } = await authenticate.admin(request);
   const url = new URL(request.url);
@@ -47,12 +56,48 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
   list.addRow([]);
   list.addRow([`统计区间 ${report.filters.from} 至 ${report.filters.to}`, "", "", "", "合计件数", lines.reduce((sum, line) => sum + line.quantity, 0)]).font = { bold: true };
-  const listHeader = list.getRow(1);
-  listHeader.font = { bold: true, color: { argb: "FFFFFFFF" } };
-  listHeader.fill = HEADER_FILL;
-  listHeader.height = 22;
-  list.views = [{ state: "frozen", ySplit: 1 }];
-  list.autoFilter = { from: "A1", to: `F${Math.max(1, selectedOrders.length + 1)}` };
+  styleTableHeader(list, 6, selectedOrders.length + 1);
+
+  // 每张订单里客户实际购买的商品、颜色、尺码与数量，用于核对生产内容。
+  const orderIndex = new Map(report.orders.map((order) => [order.id, order]));
+  const detailLines = [...lines].sort((a, b) => {
+    const left = orderIndex.get(a.orderId);
+    const right = orderIndex.get(b.orderId);
+    return (right?.createdAt || "").localeCompare(left?.createdAt || "")
+      || a.orderName.localeCompare(b.orderName)
+      || a.productTitle.localeCompare(b.productTitle)
+      || a.color.localeCompare(b.color)
+      || a.size.localeCompare(b.size);
+  });
+  const detail = workbook.addWorksheet("订单明细");
+  detail.columns = [
+    { header: "Order", key: "orderName", width: 14 },
+    { header: "Date", key: "date", width: 13 },
+    { header: "Customer", key: "customerName", width: 28 },
+    { header: "商品", key: "productTitle", width: 36 },
+    { header: "颜色", key: "color", width: 16 },
+    { header: "尺码", key: "size", width: 10 },
+    { header: "数量", key: "quantity", width: 10 },
+    { header: "SKU", key: "sku", width: 20 },
+    { header: "规格", key: "variantTitle", width: 24 },
+  ];
+  for (const line of detailLines) {
+    const order = orderIndex.get(line.orderId);
+    detail.addRow({
+      orderName: line.orderName,
+      date: order?.createdAt?.slice(0, 10) || "",
+      customerName: order?.customerName || "—",
+      productTitle: line.productTitle,
+      color: line.color || "未标注颜色",
+      size: line.size || "未标注尺码",
+      quantity: line.quantity,
+      sku: line.sku || "",
+      variantTitle: line.variantTitle,
+    });
+  }
+  detail.addRow([]);
+  detail.addRow(["合计", "", "", `${detailLines.length} 行`, "", "", detailLines.reduce((sum, line) => sum + line.quantity, 0)]).font = { bold: true };
+  styleTableHeader(detail, 9, detailLines.length + 1);
 
   if (matrices.length === 0) {
     const empty = workbook.addWorksheet("生产汇总");
