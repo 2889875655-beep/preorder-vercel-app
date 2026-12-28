@@ -111,6 +111,7 @@ export type ProductFilter = {
   productId: string;
   colors: string[];
   sizes: string[];
+  optionNames: string[];
 };
 
 export type ProductionReport = {
@@ -201,7 +202,7 @@ function escapeSearchTerm(value: string): string {
 const COLOR_OPTION = /colou?r|颜色|顏色|色彩/i;
 const SIZE_OPTION = /size|尺寸|尺码|尺碼|码数|碼數|尺数|尺數/i;
 const SIZE_ORDER = ["3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
-const SIZE_TOKEN = /^(?:[2-5]?X?[SL]|XS|S|M|L|XL|XXL|3XL|4XL|5XL|均码|均碼|one\s?size|free\s?size)$/i;
+const SIZE_TOKEN = /^(?:[2-6]X?[SLM]|XS|S|M|L|XL|XXL|XXXL|均码|均碼|ONESIZE|ONLYSIZE|FREESIZE)$/i;
 
 function normalizeSize(value: string): string {
   return value.split("/")[0].trim().toUpperCase();
@@ -213,7 +214,11 @@ function sizeRank(value: string): number {
 }
 
 function looksLikeSize(value: string): boolean {
-  return SIZE_TOKEN.test(value.split("/")[0].trim());
+  const token = value.split("/")[0].replace(/[（）()\s]/g, "").trim().toUpperCase();
+  if (SIZE_TOKEN.test(token)) return true;
+  // 兼容「L码」「XL码」这类写法，但别把「均码」误削成「均」。
+  const stripped = token.replace(/[码碼号號]$/u, "");
+  return stripped !== token && SIZE_TOKEN.test(stripped);
 }
 
 function readVariantOptions(options?: Array<{ name: string; value: string }>) {
@@ -226,24 +231,29 @@ function readVariantOptions(options?: Array<{ name: string; value: string }>) {
   return { color, size };
 }
 
-// REST 兜底或选项名不标准时，退回变体标题解析：`Bikini/70110 / XS` → 颜色 + 尺码。
-function parseVariantTitle(variantTitle: string) {
-  const segments = variantTitle.split(/\s+\/\s+|\s*\|\s*/).map((part) => part.trim()).filter(Boolean);
-  const last = segments[segments.length - 1];
-  if (segments.length >= 2 && looksLikeSize(last)) {
-    return { color: segments.slice(0, -1).join(" / "), size: last };
+// 从分段里找尺码段（取最后一个像尺码的段），其余段拼成颜色/款式。
+function splitBySize(segments: string[]) {
+  for (let index = segments.length - 1; index >= 0; index -= 1) {
+    if (looksLikeSize(segments[index])) {
+      return {
+        color: segments.filter((_, position) => position !== index).join("/"),
+        size: segments[index],
+      };
+    }
   }
   return { color: "", size: "" };
 }
 
+// REST 兜底或选项名不标准时，退回变体标题解析：`Bikini/70110 / XS`、`红色/L` 都能拆。
+function parseVariantTitle(variantTitle: string) {
+  const parsed = splitBySize(variantTitle.split(/\s*[/|;,，]\s*/).map((part) => part.trim()).filter(Boolean));
+  if (parsed.size) return parsed;
+  return splitBySize(variantTitle.split(/\s*[-_]\s*/).map((part) => part.trim()).filter(Boolean));
+}
+
 // 标题也拆不出来时，按 SKU 尾段的尺码编码兜底，例如 70110-BLK-XS。
 function parseSku(sku: string) {
-  const parts = sku.split(/[-_/]/).map((part) => part.trim()).filter(Boolean);
-  const last = parts[parts.length - 1];
-  if (parts.length >= 2 && last && looksLikeSize(last)) {
-    return { color: parts.slice(0, -1).join("-"), size: last };
-  }
-  return { color: "", size: "" };
+  return splitBySize(sku.split(/[-_/]/).map((part) => part.trim()).filter(Boolean));
 }
 
 function readVariantDetail(detail: {
@@ -263,6 +273,33 @@ function readVariantDetail(detail: {
     size = size || parsed.size;
   }
   return { color, size };
+}
+
+export type OrderSummary = {
+  orderId: string;
+  orderName: string;
+  createdAt: string;
+  customerName: string;
+  quantity: number;
+  products: string[];
+};
+
+export function buildOrderSummaries(lines: OrderLine[]): OrderSummary[] {
+  const orders = new Map<string, OrderSummary & { products: string[] }>();
+  for (const line of lines) {
+    const order = orders.get(line.orderId) || {
+      orderId: line.orderId,
+      orderName: line.orderName,
+      createdAt: line.createdAt,
+      customerName: line.customerName,
+      quantity: 0,
+      products: [],
+    };
+    order.quantity += line.productionQuantity;
+    if (!order.products.includes(line.productTitle)) order.products.push(line.productTitle);
+    orders.set(line.orderId, order);
+  }
+  return [...orders.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.orderName.localeCompare(b.orderName));
 }
 
 export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
@@ -378,33 +415,53 @@ const PRODUCT_OPTIONS_QUERY = `#graphql
   }
 }`;
 
+const PRODUCT_OPTIONS_LEGACY_QUERY = `#graphql
+  query ProductionPlannerProductOptionsLegacy($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Product {
+        id
+        options { name values }
+      }
+    }
+  }
+}`;
+
+type ProductOptionNode = {
+  id?: string;
+  options?: Array<{ name: string; optionValues?: Array<{ name: string }>; values?: string[] }>;
+};
+
 // 读取商品自身配置的颜色/尺码选项，保证筛选下拉能列出该商品已设置的全部选项。
 async function fetchConfiguredOptions(admin: GraphqlClient, productIds: string[]) {
-  const configured = new Map<string, { colors: string[]; sizes: string[] }>();
+  const configured = new Map<string, { colors: string[]; sizes: string[]; optionNames: string[] }>();
   const ids = productIds.filter((id) => id.startsWith("gid://shopify/Product/"));
   for (let index = 0; index < ids.length; index += 50) {
+    const chunk = ids.slice(index, index + 50);
+    let nodes: ProductOptionNode[] = [];
     try {
-      const response = await admin.graphql(PRODUCT_OPTIONS_QUERY, {
-        variables: { ids: ids.slice(index, index + 50) },
-      });
-      const json = await readJson<{
-        data?: { nodes?: Array<{ id?: string; options?: Array<{ name: string; optionValues?: Array<{ name: string }> }> }> };
-      }>(response);
-      for (const node of json.data?.nodes || []) {
-        if (!node?.id || !node.options) continue;
-        let colors: string[] = [];
-        let sizes: string[] = [];
-        for (const option of node.options) {
-          const values = (option.optionValues || []).map((value) => value.name).filter(Boolean);
-          if (colors.length === 0 && COLOR_OPTION.test(option.name)) colors = values;
-          if (sizes.length === 0 && SIZE_OPTION.test(option.name)) sizes = [...values].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
-        }
-        configured.set(node.id, { colors, sizes });
-      }
+      const response = await admin.graphql(PRODUCT_OPTIONS_QUERY, { variables: { ids: chunk } });
+      nodes = (await readJson<{ data?: { nodes?: ProductOptionNode[] } }>(response)).data?.nodes || [];
     } catch (error) {
-      // 选项读取失败不影响报表本身，退回按订单明细推导。
-      console.error("读取商品选项失败：", error);
-      break;
+      console.error("读取商品选项（optionValues）失败，改用旧字段 values：", error);
+      try {
+        const response = await admin.graphql(PRODUCT_OPTIONS_LEGACY_QUERY, { variables: { ids: chunk } });
+        nodes = (await readJson<{ data?: { nodes?: ProductOptionNode[] } }>(response)).data?.nodes || [];
+      } catch (legacyError) {
+        console.error("读取商品选项失败：", legacyError);
+        break;
+      }
+    }
+    for (const node of nodes) {
+      if (!node?.id || !node.options) continue;
+      let colors: string[] = [];
+      let sizes: string[] = [];
+      const optionNames = node.options.map((option) => option.name).filter(Boolean);
+      for (const option of node.options) {
+        const values = (option.optionValues?.map((value) => value.name) || option.values || []).filter(Boolean);
+        if (colors.length === 0 && COLOR_OPTION.test(option.name)) colors = values;
+        if (sizes.length === 0 && SIZE_OPTION.test(option.name)) sizes = [...values].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
+      }
+      configured.set(node.id, { colors, sizes, optionNames });
     }
   }
   return configured;
@@ -670,7 +727,8 @@ export async function fetchProductionReport(
     return {
       productId,
       colors: configured?.colors.length ? configured.colors : derivedColors,
-      sizes: configured?.sizes.length ? configured?.sizes : derivedSizes,
+      sizes: configured?.sizes.length ? configured.sizes : derivedSizes,
+      optionNames: configured?.optionNames || [],
     };
   });
 

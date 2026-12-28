@@ -17,20 +17,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const selectedType = url.searchParams.get("productType") || undefined;
   const data = filterReportByProductType(report, selectedType);
   const productId = url.searchParams.get("productId") || undefined;
+  const orderIds = url.searchParams.getAll("orderId").filter(Boolean);
   const colors = url.searchParams.getAll("color").filter(Boolean);
   const sizes = url.searchParams.getAll("size").filter(Boolean);
-  const scopedLines = productId ? data.lines.filter((line) =>
-    line.productId === productId &&
+  const scopedLines = data.lines.filter((line) =>
+    (!productId || line.productId === productId) &&
+    (orderIds.length === 0 || orderIds.includes(line.orderId)) &&
     (colors.length === 0 || colors.includes(line.color || "未标注颜色")) &&
     (sizes.length === 0 || sizes.includes(line.size || "未标注尺码")),
-  ) : data.lines;
-  const matrices = productId
-    ? buildSizeMatrices(scopedLines).filter((table) => table.productId === productId)
-    : data.sizeMatrices;
+  );
+  const matrices = productId || orderIds.length ? buildSizeMatrices(scopedLines) : data.sizeMatrices;
+  const singleProductMode = Boolean(productId) || orderIds.length > 0;
   const sheets = new Set(url.searchParams.getAll("sheets"));
   const exportAllSheets = sheets.size === 0;
-  // 指定产品时只导出该产品的合并生产表，避免混入整张报表的其他工作表。
-  const exportSheet = (name: string) => (productId ? name === "matrix" : exportAllSheets || sheets.has(name));
+  // 指定产品或勾选订单时只导出合并生产表，避免混入整张报表的其他工作表。
+  const exportSheet = (name: string) => (singleProductMode ? name === "matrix" : exportAllSheets || sheets.has(name));
   const limit = url.searchParams.get("range") === "30" ? 30 : undefined;
 
   const workbook = new ExcelJS.Workbook();
@@ -94,6 +95,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
         sheet.addRow([row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
       }
       sheet.addRow(["Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]).font = { bold: true };
+      sheet.addRow([`Production order: ${table.grandTotal} units`]).font = { bold: true, size: 11 };
     }
   }
 
@@ -147,9 +149,11 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const productSlug = productId
     ? (matrices[0]?.productTitle || "product").replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)
     : "";
-  const filename = productId
-    ? `production-order-${productSlug}-${data.filters.from}-to-${data.filters.to}.xlsx`
-    : `shopify-production-plan-${data.filters.from}-to-${data.filters.to}.xlsx`;
+  const filename = orderIds.length
+    ? `production-order-merged-${data.filters.from}-to-${data.filters.to}.xlsx`
+    : productId
+      ? `production-order-${productSlug}-${data.filters.from}-to-${data.filters.to}.xlsx`
+      : `shopify-production-plan-${data.filters.from}-to-${data.filters.to}.xlsx`;
   return new Response(buffer, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

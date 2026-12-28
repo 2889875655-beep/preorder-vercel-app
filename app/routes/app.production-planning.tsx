@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { fetchProductionReport, filterReportByProductType, normalizeFilters } from "../lib/production-planning.server";
+import { buildOrderSummaries, buildSizeMatrices, fetchProductionReport, filterReportByProductType, normalizeFilters } from "../lib/production-planning.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
@@ -18,7 +18,18 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
   const selectedType = url.searchParams.get("productType") || "";
   const report = filterReportByProductType(fullReport, selectedType || undefined);
-  return { report, availableProductTypes: fullReport.productTypes.map((row) => row.productType), selectedType };
+  const selectedOrderIds = url.searchParams.getAll("orderId").filter(Boolean);
+  const selectedLines = selectedOrderIds.length
+    ? report.lines.filter((line) => selectedOrderIds.includes(line.orderId))
+    : [];
+  return {
+    report,
+    availableProductTypes: fullReport.productTypes.map((row) => row.productType),
+    selectedType,
+    orders: buildOrderSummaries(report.lines),
+    selectedOrderIds,
+    mergedMatrices: buildSizeMatrices(selectedLines),
+  };
 }
 
 function dateText(value: string) {
@@ -37,7 +48,7 @@ function sortSizes(sizes: string[]) {
 }
 
 export default function ProductionPlanningPage() {
-  const { report, availableProductTypes, selectedType } = useLoaderData<typeof loader>();
+  const { report, availableProductTypes, selectedType, orders, selectedOrderIds, mergedMatrices } = useLoaderData<typeof loader>();
   const [exportProductId, setExportProductId] = useState("");
 
   const productOptions = useMemo(() => {
@@ -77,6 +88,35 @@ export default function ProductionPlanningPage() {
     () => report.lines.filter((line) => !line.color || !line.size),
     [report.lines],
   );
+  const unresolvedOptionNames = useMemo(() => {
+    const first = unresolvedLines[0];
+    if (!first) return [];
+    return report.productFilters.find((row) => row.productId === first.productId)?.optionNames || [];
+  }, [unresolvedLines, report.productFilters]);
+
+  const downloadMergedExcel = () => {
+    const params = new URLSearchParams();
+    params.set("from", report.filters.from);
+    params.set("to", report.filters.to);
+    if (report.filters.orderTag) params.set("orderTag", report.filters.orderTag);
+    if (selectedType) params.set("productType", selectedType);
+    selectedOrderIds.forEach((orderId) => params.append("orderId", orderId));
+    params.set("sheets", "matrix");
+    fetch(`/app/production-planning-export?${params.toString()}`)
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
+        const blob = await response.blob();
+        const downloadUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = downloadUrl;
+        link.download = `production-order-merged-${report.filters.from}-to-${report.filters.to}.xlsx`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(downloadUrl);
+      })
+      .catch((error) => alert(error instanceof Error ? error.message : "导出失败"));
+  };
   return (
     <main className="pp-page">
       <style>{styles}</style>
@@ -274,9 +314,46 @@ export default function ProductionPlanningPage() {
 
       {unresolvedLines.length > 0 && (
         <div className="pp-warning">
-          有 {unresolvedLines.length} 行没有解析到颜色或尺码，已归入“未标注颜色 / 未标注尺码”。样例：{unresolvedLines.slice(0, 3).map((line) => `${line.productTitle}｜规格「${line.variantTitle}」｜SKU「${line.sku}」`).join("；")}。如果该商品的变体选项名不是 Color / Size，把实际选项名告诉我即可补齐。
+          有 {unresolvedLines.length} 行没有解析到颜色或尺码，已归入“未标注颜色 / 未标注尺码”。样例：{unresolvedLines.slice(0, 3).map((line) => `${line.productTitle}｜规格「${line.variantTitle}」｜SKU「${line.sku}」`).join("；")}。{unresolvedOptionNames.length ? `该商品后台的选项名为「${unresolvedOptionNames.join(" / ")}」。` : "读取不到该商品的变体选项。"}把实际选项名告诉我即可补齐解析规则。
         </div>
       )}
+
+      <section className="pp-panel">
+        <div className="pp-panel-heading"><div><h2>选择订单合并生产单</h2><p>勾选要合并的订单，生成与客户生产单同样版式的表格，可打印或导出 Excel</p></div><span className="pp-count">{orders.length} 单</span></div>
+        <form method="get" className="pp-order-form">
+          <input type="hidden" name="from" value={report.filters.from} />
+          <input type="hidden" name="to" value={report.filters.to} />
+          {report.filters.orderTag && <input type="hidden" name="orderTag" value={report.filters.orderTag} />}
+          {selectedType && <input type="hidden" name="productType" value={selectedType} />}
+          <div className="pp-table-wrap pp-order-list">
+            <table>
+              <thead><tr>
+                <th className="pp-check"><input type="checkbox" aria-label="全选" onChange={(event) => {
+                  const checked = event.currentTarget.checked;
+                  event.currentTarget.closest("form")?.querySelectorAll<HTMLInputElement>('input[name="orderId"]').forEach((input) => { input.checked = checked; });
+                }} /></th>
+                <th>订单号</th><th>下单时间</th><th>客户</th><th>商品</th><th className="pp-number">件数</th>
+              </tr></thead>
+              <tbody>{orders.length ? orders.map((order) => (
+                <tr key={order.orderId}>
+                  <td className="pp-check"><input type="checkbox" name="orderId" value={order.orderId} defaultChecked={selectedOrderIds.includes(order.orderId)} /></td>
+                  <td><strong>{order.orderName}</strong></td>
+                  <td>{order.createdAt.slice(0, 10)}</td>
+                  <td>{order.customerName}</td>
+                  <td>{order.products.join("、")}</td>
+                  <td className="pp-number pp-quantity">{order.quantity}</td>
+                </tr>
+              )) : <tr><td colSpan={6} className="pp-empty">当前筛选条件下没有订单。</td></tr>}</tbody>
+            </table>
+          </div>
+          <div className="pp-order-actions">
+            <button type="submit" className="pp-button pp-button-primary">生成合并生产单</button>
+            <button type="button" className="pp-button" onClick={() => window.print()} disabled={mergedMatrices.length === 0}>打印 / 存 PDF</button>
+            <button type="button" className="pp-button" onClick={downloadMergedExcel} disabled={mergedMatrices.length === 0}>导出 Excel</button>
+            <span className="pp-order-state">已选 {selectedOrderIds.length} 单 · 合并后 {mergedMatrices.length} 个商品</span>
+          </div>
+        </form>
+      </section>
 
       <section className="pp-panel">
         <div className="pp-panel-heading"><div><h2>产品分类汇总</h2><p>相同 Product Type 下的所有客户订单自动合并</p></div><span className="pp-count">{report.productTypes.length} 个品类</span></div>
@@ -320,6 +397,39 @@ export default function ProductionPlanningPage() {
           </div>
         )) : <p className="pp-empty">当前筛选条件下没有可统计的颜色与尺码数据。</p>}
       </section>
+
+      {mergedMatrices.length > 0 && (
+        <section className="pp-sheet">
+          <div className="pp-sheet-toolbar">
+            <div><strong>合并生产单预览</strong><span>{selectedOrderIds.length} 单合并 · {mergedMatrices.length} 个商品 · 点「打印 / 存 PDF」可直接交工厂</span></div>
+            <button type="button" className="pp-button" onClick={() => window.print()}>打印 / 存 PDF</button>
+          </div>
+          {mergedMatrices.map((matrix) => (
+            <article className="pp-sheet-page" key={matrix.productId}>
+              <div className="pp-sheet-bar">
+                <span className="pp-sheet-badge">PRODUCTION ORDER</span>
+                <span className="pp-sheet-note">MADE TO ORDER · SHIPS WHEN THE BATCH IS READY</span>
+                <span className="pp-sheet-no">{selectedOrderIds.length} 单合并 · {report.filters.to}</span>
+              </div>
+              <h3 className="pp-sheet-title">{matrix.productTitle} production</h3>
+              <table>
+                <thead><tr><th>Color</th>{matrix.sizeColumns.map((size) => <th key={size}>{size}</th>)}<th>Qty</th></tr></thead>
+                <tbody>
+                  {matrix.rows.map((row) => (
+                    <tr key={row.color}>
+                      <td><strong>{row.color}</strong></td>
+                      {matrix.sizeColumns.map((size) => <td key={size}>{row.cells[size] || ""}</td>)}
+                      <td className="pp-sheet-total">{row.total}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                <tfoot><tr><td>Total</td>{matrix.sizeColumns.map((size) => <td key={size}>{matrix.columnTotals[size]}</td>)}<td className="pp-sheet-total">{matrix.grandTotal}</td></tr></tfoot>
+              </table>
+              <div className="pp-sheet-foot">Production order: {matrix.grandTotal} units</div>
+            </article>
+          ))}
+        </section>
+      )}
 
       <section className="pp-panel">
         <div className="pp-panel-heading"><div><h2>客户订购分类明细</h2><p>保留客户与品类的对应关系，方便核对每位客户的 A / B / C 产品需求</p></div></div>
@@ -373,5 +483,5 @@ function CollapsedTable({ title, rows, type }: { title: string; rows: CollapsedR
 
 const styles = `
 .pp-export-dialog{width:min(520px,calc(100vw - 32px));border:1px solid #dfe2e5;border-radius:14px;padding:0;box-shadow:0 20px 50px rgba(32,34,35,.18)}.pp-export-dialog::backdrop{background:rgba(32,34,35,.38)}.pp-export-dialog form{padding:20px}.pp-export-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px}.pp-export-heading h2{font-size:18px;margin:0 0 5px}.pp-export-heading p{font-size:13px;color:#6d7175;margin:0}.pp-export-close{border:0;background:none;font-size:24px;line-height:1;color:#6d7175;cursor:pointer}.pp-export-dialog fieldset{border:1px solid #e3e5e7;border-radius:10px;margin:0 0 14px;padding:12px 14px}.pp-export-dialog legend{font-size:13px;font-weight:700;padding:0 6px}.pp-export-dialog fieldset label{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px}.pp-export-actions{display:flex;justify-content:flex-end;gap:10px}.pp-header-actions{display:flex;flex-wrap:wrap;gap:10px}.pp-export-select{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;color:#50565b;margin-bottom:14px}.pp-export-select select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;min-height:38px;background:#fff;color:#202223;font-size:13px}.pp-export-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;max-height:160px;overflow:auto}.pp-export-hint{font-size:12px;color:#6d7175;margin:0 0 14px}
-.pp-collapsed{border-top:1px solid #eceeef}.pp-collapsed summary{padding:12px 16px;color:#2c6ecb;font-size:13px;font-weight:650;cursor:pointer;list-style-position:inside}.pp-collapsed[open] summary{border-bottom:1px solid #eceeef}.pp-collapsed .pp-table-wrap{max-height:420px;overflow:auto}.pp-collapsed table{min-width:700px}.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}.pp-matrix{border-bottom:1px solid #eceeef}.pp-matrix:last-of-type{border-bottom:0}.pp-matrix-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;padding:14px 18px;background:#fbfbfc}.pp-matrix-heading strong{font-size:15px}.pp-matrix-heading div span{margin-left:10px;font-size:12px;color:#6d7175}.pp-matrix-total{font-size:12px;font-weight:700;color:#202a44;letter-spacing:.02em}.pp-matrix table th,.pp-matrix table td{text-align:center;border-right:1px solid #f0f1f2}.pp-matrix table th:first-child,.pp-matrix table td:first-child{text-align:left}.pp-matrix tfoot td{background:#f6f7f8;font-weight:700;border-top:2px solid #d7dbdf;border-bottom:0}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
+.pp-collapsed{border-top:1px solid #eceeef}.pp-collapsed summary{padding:12px 16px;color:#2c6ecb;font-size:13px;font-weight:650;cursor:pointer;list-style-position:inside}.pp-collapsed[open] summary{border-bottom:1px solid #eceeef}.pp-collapsed .pp-table-wrap{max-height:420px;overflow:auto}.pp-collapsed table{min-width:700px}.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}.pp-matrix{border-bottom:1px solid #eceeef}.pp-matrix:last-of-type{border-bottom:0}.pp-matrix-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;padding:14px 18px;background:#fbfbfc}.pp-matrix-heading strong{font-size:15px}.pp-matrix-heading div span{margin-left:10px;font-size:12px;color:#6d7175}.pp-matrix-total{font-size:12px;font-weight:700;color:#202a44;letter-spacing:.02em}.pp-matrix table th,.pp-matrix table td{text-align:center;border-right:1px solid #f0f1f2}.pp-matrix table th:first-child,.pp-matrix table td:first-child{text-align:left}.pp-matrix tfoot td{background:#f6f7f8;font-weight:700;border-top:2px solid #d7dbdf;border-bottom:0}.pp-check{width:44px;text-align:center!important}.pp-order-list{max-height:340px;overflow:auto}.pp-order-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:14px 18px;border-top:1px solid #eceeef;background:#fafbfb}.pp-order-state{font-size:12px;color:#6d7175}.pp-sheet{margin:0 0 18px}.pp-sheet-toolbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border:1px solid #e3e5e7;border-radius:12px;background:#f6f7f8;margin-bottom:12px}.pp-sheet-toolbar strong{font-size:14px;margin-right:10px}.pp-sheet-toolbar span{font-size:12px;color:#6d7175}.pp-sheet-page{background:#fdf9e7;border:1px solid #d8d2b8;border-radius:10px;padding:18px 20px;margin-bottom:14px}.pp-sheet-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:8px 10px;background:#111;color:#fff}.pp-sheet-badge{background:#f2c230;color:#111;font-size:11px;font-weight:800;letter-spacing:.08em;padding:4px 8px}.pp-sheet-note{font-size:11px;font-weight:700;letter-spacing:.06em}.pp-sheet-no{margin-left:auto;font-size:11px;color:#d9d4bd}.pp-sheet-title{font-size:16px;font-weight:800;margin:14px 0 10px}.pp-sheet table{width:100%;border-collapse:collapse;background:#fff}.pp-sheet table th,.pp-sheet table td{border:1px solid #e2ddc6;padding:8px 10px;font-size:12px;text-align:center;white-space:nowrap}.pp-sheet table th{background:#111;color:#fff;font-size:11px;font-weight:700}.pp-sheet table td:first-child,.pp-sheet table th:first-child{text-align:left}.pp-sheet table tbody tr:nth-child(odd) td{background:#fdf9e7}.pp-sheet table tfoot td{background:#f4efd8;font-weight:800}.pp-sheet-total{font-weight:800;color:#1d5f46}.pp-sheet-foot{text-align:right;font-size:12px;font-weight:800;margin-top:10px}@media print{.pp-page{padding:0;max-width:none}.pp-page>*:not(.pp-sheet){display:none!important}.pp-sheet{margin:0}.pp-sheet-toolbar{display:none!important}.pp-sheet-page{border:0;border-radius:0;padding:0 0 12px;margin:0 0 12px;page-break-after:always;page-break-inside:avoid}.pp-sheet-page:last-child{page-break-after:auto}}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
 `;
