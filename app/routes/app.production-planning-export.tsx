@@ -54,6 +54,23 @@ export async function loader({ request }: LoaderFunctionArgs) {
     (limit ? data.products.slice(0, limit) : data.products).forEach((row) => products.addRow(row));
   }
 
+  if (exportSheet("matrix")) {
+    const matrix = workbook.addWorksheet("尺码矩阵");
+    matrix.getColumn(1).width = 26;
+    for (const table of data.sizeMatrices) {
+      matrix.addRow([`${table.productTitle}（${table.productType}）`]).font = { bold: true, size: 13 };
+      const headerRow = matrix.addRow(["Color", ...table.sizeColumns, "Qty"]);
+      headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      headerRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF263653" } };
+      for (const row of table.rows) {
+        matrix.addRow([row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
+      }
+      matrix.addRow(["Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]).font = { bold: true };
+      matrix.addRow([]);
+    }
+    if (data.sizeMatrices.length === 0) matrix.addRow(["当前筛选条件下没有可统计的颜色与尺码数据。"]);
+  }
+
   if (exportSheet("customers")) {
     const customers = workbook.addWorksheet("客户分类汇总");
     customers.columns = [
@@ -87,6 +104,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 
   for (const sheet of workbook.worksheets) {
+    if (sheet.name === "尺码矩阵") continue;
     sheet.views = [{ state: "frozen", ySplit: 1 }];
     sheet.autoFilter = { from: "A1", to: `${sheet.getColumn(sheet.columnCount).letter}${Math.max(1, sheet.rowCount)}` };
     const header = sheet.getRow(1);

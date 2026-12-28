@@ -27,7 +27,12 @@ type ShopifyLineItem = {
   currentQuantity: number;
   sku: string | null;
   variantTitle: string | null;
-  variant: { id: string; title: string; sku: string | null } | null;
+  variant: {
+    id: string;
+    title: string;
+    sku: string | null;
+    selectedOptions?: Array<{ name: string; value: string }>;
+  } | null;
   product: { id: string; title: string; productType: string | null } | null;
 };
 
@@ -57,6 +62,8 @@ type OrderLine = {
   productTitle: string;
   variantTitle: string;
   sku: string;
+  color: string;
+  size: string;
   orderedQuantity: number;
   productionQuantity: number;
 };
@@ -89,6 +96,16 @@ export type CustomerTypeSummary = {
   quantity: number;
 };
 
+export type SizeMatrix = {
+  productId: string;
+  productTitle: string;
+  productType: string;
+  sizeColumns: string[];
+  rows: Array<{ color: string; cells: Record<string, number>; total: number }>;
+  columnTotals: Record<string, number>;
+  grandTotal: number;
+};
+
 export type ProductionReport = {
   filters: ReportFilters;
   orderCount: number;
@@ -98,6 +115,7 @@ export type ProductionReport = {
   productTypes: ProductTypeSummary[];
   products: ProductSummary[];
   customerTypes: CustomerTypeSummary[];
+  sizeMatrices: SizeMatrix[];
   lines: OrderLine[];
 };
 
@@ -118,7 +136,7 @@ const ORDERS_QUERY = `#graphql
                 name
                 quantity
                 currentQuantity
-                variant { id title sku }
+                variant { id title sku selectedOptions { name value } }
                 product { id title productType }
               }
             }
@@ -144,7 +162,7 @@ const MORE_LINE_ITEMS_QUERY = `#graphql
             currentQuantity
             sku
             variantTitle
-            variant { id title sku }
+            variant { id title sku selectedOptions { name value } }
             product { id title productType }
           }
         }
@@ -170,6 +188,80 @@ function escapeSearchTerm(value: string): string {
     throw new Error("订单标签只能包含字母、数字、下划线或短横线，长度不超过 64 个字符。");
   }
   return value;
+}
+
+const COLOR_OPTION = /colou?r|颜色|顏色/i;
+const SIZE_OPTION = /size|尺码|尺碼|码数|碼數/i;
+const SIZE_ORDER = ["3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
+
+function normalizeSize(value: string): string {
+  return value.split("/")[0].trim().toUpperCase();
+}
+
+function sizeRank(value: string): number {
+  const index = SIZE_ORDER.indexOf(normalizeSize(value));
+  return index === -1 ? SIZE_ORDER.length : index;
+}
+
+function readVariantOptions(options?: Array<{ name: string; value: string }>) {
+  let color = "";
+  let size = "";
+  for (const option of options || []) {
+    if (!color && COLOR_OPTION.test(option.name)) color = option.value.trim();
+    if (!size && SIZE_OPTION.test(option.name)) size = option.value.trim();
+  }
+  return { color, size };
+}
+
+export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
+  const products = new Map<string, {
+    productTitle: string;
+    productType: string;
+    colors: Map<string, Map<string, number>>;
+    sizes: Set<string>;
+  }>();
+
+  for (const line of lines) {
+    const product = products.get(line.productId) || {
+      productTitle: line.productTitle,
+      productType: line.productType,
+      colors: new Map<string, Map<string, number>>(),
+      sizes: new Set<string>(),
+    };
+    const color = line.color || "未标注颜色";
+    const size = line.size || "未标注尺码";
+    const cells = product.colors.get(color) || new Map<string, number>();
+    cells.set(size, (cells.get(size) || 0) + line.productionQuantity);
+    product.colors.set(color, cells);
+    product.sizes.add(size);
+    products.set(line.productId, product);
+  }
+
+  return [...products.entries()].map(([productId, product]) => {
+    const sizeColumns = [...product.sizes].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
+    const rows = [...product.colors.entries()].map(([color, cells]) => {
+      const values: Record<string, number> = {};
+      let total = 0;
+      for (const size of sizeColumns) {
+        values[size] = cells.get(size) || 0;
+        total += values[size];
+      }
+      return { color, cells: values, total };
+    });
+    const columnTotals: Record<string, number> = {};
+    for (const size of sizeColumns) {
+      columnTotals[size] = rows.reduce((sum, row) => sum + row.cells[size], 0);
+    }
+    return {
+      productId,
+      productTitle: product.productTitle,
+      productType: product.productType,
+      sizeColumns,
+      rows,
+      columnTotals,
+      grandTotal: rows.reduce((sum, row) => sum + row.total, 0),
+    };
+  }).sort((a, b) => b.grandTotal - a.grandTotal || a.productTitle.localeCompare(b.productTitle));
 }
 
 export function normalizeFilters(input: Partial<ReportFilters>): ReportFilters {
@@ -368,6 +460,7 @@ export async function fetchProductionReport(
     for (const item of items) {
       const productionQuantity = Math.max(0, Number(item.currentQuantity ?? 0));
       if (productionQuantity <= 0) continue;
+      const { color, size } = readVariantOptions(item.variant?.selectedOptions);
       lines.push({
         orderId: order.id,
         orderName: order.name,
@@ -379,6 +472,8 @@ export async function fetchProductionReport(
         productTitle: item.product?.title || item.title || item.name,
         variantTitle: item.variant?.title || item.variantTitle || "默认规格",
         sku: item.variant?.sku || item.sku || "未设置 SKU",
+        color,
+        size,
         orderedQuantity: Number(item.quantity || 0),
         productionQuantity,
       });
@@ -468,6 +563,7 @@ export async function fetchProductionReport(
     productTypes,
     products,
     customerTypes,
+    sizeMatrices: buildSizeMatrices(lines),
     lines: lines.sort((a, b) => a.productType.localeCompare(b.productType) || a.productTitle.localeCompare(b.productTitle) || a.customerName.localeCompare(b.customerName)),
   };
 }
@@ -486,6 +582,7 @@ export function filterReportByProductType(report: ProductionReport, productType?
     productTypes: report.productTypes.filter((row) => row.productType === productType),
     products: report.products.filter((row) => row.productType === productType),
     customerTypes: report.customerTypes.filter((row) => row.productType === productType),
+    sizeMatrices: buildSizeMatrices(lines),
     lines,
   };
 }
