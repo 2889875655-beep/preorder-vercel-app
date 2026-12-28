@@ -9,13 +9,14 @@ export type MatrixLine = {
   color: string;
   size: string;
   quantity: number;
+  imageUrl?: string;
 };
 
 export type SizeMatrix = {
   productId: string;
   productTitle: string;
   sizeColumns: string[];
-  rows: Array<{ color: string; cells: Record<string, number>; total: number }>;
+  rows: Array<{ color: string; cells: Record<string, number>; total: number; imageUrl: string }>;
   orderCount: number;
   columnTotals: Record<string, number>;
   grandTotal: number;
@@ -35,7 +36,7 @@ export function sizeRank(value: string): number {
 export function buildSizeMatrices(lines: MatrixLine[]): SizeMatrix[] {
   const products = new Map<string, {
     productTitle: string;
-    colors: Map<string, Map<string, number>>;
+    colors: Map<string, { cells: Map<string, number>; imageUrl: string }>;
     sizes: Set<string>;
     orders: Set<string>;
   }>();
@@ -43,15 +44,16 @@ export function buildSizeMatrices(lines: MatrixLine[]): SizeMatrix[] {
   for (const line of lines) {
     const product = products.get(line.productId) || {
       productTitle: line.productTitle,
-      colors: new Map<string, Map<string, number>>(),
+      colors: new Map<string, { cells: Map<string, number>; imageUrl: string }>(),
       sizes: new Set<string>(),
       orders: new Set<string>(),
     };
     const color = line.color || "未标注颜色";
     const size = line.size || "未标注尺码";
-    const cells = product.colors.get(color) || new Map<string, number>();
-    cells.set(size, (cells.get(size) || 0) + line.quantity);
-    product.colors.set(color, cells);
+    const colorRow = product.colors.get(color) || { cells: new Map<string, number>(), imageUrl: "" };
+    colorRow.cells.set(size, (colorRow.cells.get(size) || 0) + line.quantity);
+    if (!colorRow.imageUrl && line.imageUrl) colorRow.imageUrl = line.imageUrl;
+    product.colors.set(color, colorRow);
     product.sizes.add(size);
     product.orders.add(line.orderId);
     products.set(line.productId, product);
@@ -59,14 +61,14 @@ export function buildSizeMatrices(lines: MatrixLine[]): SizeMatrix[] {
 
   return [...products.entries()].map(([productId, product]) => {
     const sizeColumns = [...product.sizes].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
-    const rows = [...product.colors.entries()].map(([color, cells]) => {
+    const rows = [...product.colors.entries()].map(([color, entry]) => {
       const values: Record<string, number> = {};
       let total = 0;
       for (const size of sizeColumns) {
-        values[size] = cells.get(size) || 0;
+        values[size] = entry.cells.get(size) || 0;
         total += values[size];
       }
-      return { color, cells: values, total };
+      return { color, cells: values, total, imageUrl: entry.imageUrl };
     });
     const columnTotals: Record<string, number> = {};
     for (const size of sizeColumns) {

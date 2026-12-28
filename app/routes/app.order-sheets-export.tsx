@@ -14,6 +14,25 @@ function styleTableHeader(sheet: ExcelJS.Worksheet, columnCount: number, lastDat
   sheet.autoFilter = { from: "A1", to: `${sheet.getColumn(columnCount).letter}${Math.max(1, lastDataRow)}` };
 }
 
+// 读取变体/商品图片用于生产单插图；取不到或不支持的格式直接跳过，不影响导出。
+async function loadImage(url: string): Promise<{ buffer: Buffer; extension: "jpeg" | "png" | "gif" } | null> {
+  try {
+    // Shopify CDN 支持 width 参数，缩略图下载更快。
+    const target = /cdn\.shopify\.com|shopifycdn\.com/.test(url)
+      ? `${url}${url.includes("?") ? "&" : "?"}width=120`
+      : url;
+    const response = await fetch(target, { signal: AbortSignal.timeout(8000) });
+    if (!response.ok) return null;
+    const buffer = Buffer.from(await response.arrayBuffer());
+    if (buffer[0] === 0xff && buffer[1] === 0xd8) return { buffer, extension: "jpeg" };
+    if (buffer[0] === 0x89 && buffer[1] === 0x50) return { buffer, extension: "png" };
+    if (buffer[0] === 0x47 && buffer[1] === 0x49) return { buffer, extension: "gif" };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function loader({ request }: LoaderFunctionArgs) {
   const { admin } = await authenticate.admin(request);
   const url = new URL(request.url);
@@ -104,16 +123,24 @@ export async function loader({ request }: LoaderFunctionArgs) {
     empty.addRow(["所选订单中没有可统计的商品数量。"]);
   }
 
+  // 预取颜色行插图，供生产单里的「图片」列使用。
+  const imageCache = new Map<string, { buffer: Buffer; extension: "jpeg" | "png" | "gif" } | null>();
+  const imageUrls = [...new Set(matrices.flatMap((table) => table.rows.map((row) => row.imageUrl)).filter(Boolean))].slice(0, 200);
+  await Promise.all(imageUrls.map(async (url) => {
+    imageCache.set(url, await loadImage(url));
+  }));
+
   for (const table of matrices) {
     const base = table.productTitle.replace(/[[\]:*?/\\]/g, " ").trim().slice(0, 26) || "商品";
     let sheetName = base;
     let suffix = 2;
     while (workbook.getWorksheet(sheetName)) sheetName = `${base}-${suffix++}`;
     const sheet = workbook.addWorksheet(sheetName);
-    sheet.getColumn(1).width = 26;
-    for (let index = 2; index <= table.sizeColumns.length + 2; index += 1) sheet.getColumn(index).width = 11;
+    sheet.getColumn(1).width = 7;
+    sheet.getColumn(2).width = 24;
+    for (let index = 3; index <= table.sizeColumns.length + 3; index += 1) sheet.getColumn(index).width = 11;
 
-    const bar = sheet.addRow(["PRODUCTION ORDER", "", "", "MADE TO ORDER · SHIPS WHEN THE BATCH IS READY"]);
+    const bar = sheet.addRow(["PRODUCTION ORDER", "", "", "", "MADE TO ORDER · SHIPS WHEN THE BATCH IS READY"]);
     bar.font = { bold: true, size: 10, color: { argb: "FFFFFFFF" } };
     bar.fill = HEADER_FILL;
     bar.height = 20;
@@ -123,22 +150,32 @@ export async function loader({ request }: LoaderFunctionArgs) {
       .font = { size: 9, color: { argb: "FF6D7175" } };
     sheet.addRow([]);
 
-    const header = sheet.addRow(["Color", ...table.sizeColumns, "Qty"]);
+    const header = sheet.addRow(["图片", "Color", ...table.sizeColumns, "Qty"]);
     header.font = { bold: true, color: { argb: "FFFFFFFF" } };
     header.fill = HEADER_FILL;
     header.height = 20;
     for (const row of table.rows) {
-      sheet.addRow([row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
+      const added = sheet.addRow(["", row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
+      added.height = 42;
+      const image = row.imageUrl ? imageCache.get(row.imageUrl) : null;
+      if (image) {
+        // exceljs 自带一份 `interface Buffer extends ArrayBuffer` 声明，与 Node Buffer 类型不兼容，运行时仍是 Node Buffer。
+        const imageId = workbook.addImage({ buffer: image.buffer as unknown as ArrayBuffer, extension: image.extension });
+        sheet.addImage(imageId, {
+          tl: { col: 0.12, row: added.number - 1 + 0.12 },
+          ext: { width: 36, height: 36 },
+        });
+      }
     }
-    const totalRow = sheet.addRow(["Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]);
+    const totalRow = sheet.addRow(["", "Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]);
     totalRow.font = { bold: true };
     totalRow.eachCell((cell) => { cell.border = { top: { style: "thin" } }; });
     sheet.addRow([`Production order: ${table.grandTotal} units`]).font = { bold: true, size: 11 };
 
     sheet.eachRow((row, rowNumber) => {
       if (rowNumber <= 3) return;
-      row.getCell(1).alignment = { vertical: "middle" };
-      for (let index = 2; index <= table.sizeColumns.length + 2; index += 1) {
+      row.getCell(2).alignment = { vertical: "middle" };
+      for (let index = 3; index <= table.sizeColumns.length + 3; index += 1) {
         row.getCell(index).alignment = { horizontal: "center", vertical: "middle" };
       }
     });

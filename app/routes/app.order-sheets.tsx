@@ -61,6 +61,13 @@ function isUnpaid(status: string) {
   return status === "PENDING" || status === "AUTHORIZED" || status === "PARTIALLY_PAID";
 }
 
+// Shopify CDN 支持 width 参数，用于生产单里的小缩略图。
+function thumbnail(url: string) {
+  if (!url) return "";
+  if (!/cdn\.shopify\.com|shopifycdn\.com/.test(url)) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}width=120`;
+}
+
 export default function OrderSheetsPage() {
   const { report, loadError } = useLoaderData<typeof loader>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -265,7 +272,12 @@ export default function OrderSheetsPage() {
                 <tbody>
                   {matrix.rows.map((row) => (
                     <tr key={row.color}>
-                      <td><strong>{row.color}</strong></td>
+                      <td>
+                        <div className="os-sheet-color">
+                          {row.imageUrl && <img src={thumbnail(row.imageUrl)} alt={row.color} loading="lazy" />}
+                          <strong>{row.color}</strong>
+                        </div>
+                      </td>
                       {matrix.sizeColumns.map((size) => <td key={size}>{row.cells[size] || ""}</td>)}
                       <td className="os-sheet-total">{row.total}</td>
                     </tr>
@@ -344,6 +356,8 @@ const styles = `
 .os-sheet-page th:first-child{text-align:left}
 .os-sheet-page td{border-bottom:1px solid #eceeef;padding:9px 10px;text-align:right;font-variant-numeric:tabular-nums}
 .os-sheet-page td:first-child{text-align:left}
+.os-sheet-color{display:flex;align-items:center;gap:10px}
+.os-sheet-color img{width:34px;height:34px;object-fit:cover;border:1px solid #e3e5e7;border-radius:4px;background:#f6f7f8}
 .os-sheet-page tfoot td{border-top:2px solid #202a44;border-bottom:0;font-weight:700}
 .os-sheet-total{font-weight:700}
 .os-sheet-foot{margin-top:14px;font-size:12px;font-weight:700;text-align:right;color:#202a44}

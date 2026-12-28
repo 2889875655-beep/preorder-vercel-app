@@ -29,8 +29,9 @@ type GraphqlLineItem = {
     title: string;
     sku: string | null;
     selectedOptions?: Array<{ name: string; value: string }>;
+    image?: { url: string } | null;
   } | null;
-  product: { id: string; title: string } | null;
+  product: { id: string; title: string; featuredImage?: { url: string } | null } | null;
 };
 
 type GraphqlOrder = {
@@ -56,6 +57,7 @@ export type SheetLine = {
   color: string;
   size: string;
   quantity: number;
+  imageUrl: string;
 };
 
 export type SheetOrder = {
@@ -98,8 +100,8 @@ const ORDERS_QUERY = `#graphql
                 currentQuantity
                 sku
                 variantTitle
-                variant { id title sku selectedOptions { name value } }
-                product { id title }
+                variant { id title sku selectedOptions { name value } image { url } }
+                product { id title featuredImage { url } }
               }
             }
             pageInfo { hasNextPage endCursor }
@@ -122,8 +124,8 @@ const MORE_LINE_ITEMS_QUERY = `#graphql
             currentQuantity
             sku
             variantTitle
-            variant { id title sku selectedOptions { name value } }
-            product { id title }
+            variant { id title sku selectedOptions { name value } image { url } }
+            product { id title featuredImage { url } }
           }
         }
         pageInfo { hasNextPage endCursor }
@@ -297,6 +299,8 @@ export async function fetchOrderSheet(
       });
       const productId = item.product?.id || `deleted:${variantTitle}`;
       const productTitle = item.product?.title || variantTitle;
+      // 颜色行插图优先用变体图，没有变体图时退回商品主图。
+      const imageUrl = item.variant?.image?.url || item.product?.featuredImage?.url || "";
       orderQuantity += quantity;
       if (!products.includes(productTitle)) products.push(productTitle);
       lines.push({
@@ -309,6 +313,7 @@ export async function fetchOrderSheet(
         color,
         size,
         quantity,
+        imageUrl,
       });
     }
 
