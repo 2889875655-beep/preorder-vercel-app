@@ -1,5 +1,5 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Outlet, useLoaderData, useRouteError, useLocation } from "react-router";
+import { Outlet, useLoaderData, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
@@ -12,12 +12,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
 export default function App() {
   const { apiKey } = useLoaderData<typeof loader>();
-  const location = useLocation();
 
   return (
     <AppProvider apiKey={apiKey}>
       <s-app-nav>
-        <s-link href={`/app/production-planning${location.search}`}>预售生产排单</s-link>
+        <s-link href="/app/order-sheets">订单生产汇总</s-link>
       </s-app-nav>
       <Outlet />
     </AppProvider>

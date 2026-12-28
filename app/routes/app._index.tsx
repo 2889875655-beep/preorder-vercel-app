@@ -3,7 +3,7 @@ import type { LoaderFunctionArgs } from "react-router";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const url = new URL(request.url);
-  return redirect(`/app/production-planning${url.search}`);
+  return redirect(`/app/order-sheets${url.search}`);
 }
 
 export default function Index() {
