@@ -54,21 +54,35 @@ export async function loader({ request }: LoaderFunctionArgs) {
     (limit ? data.products.slice(0, limit) : data.products).forEach((row) => products.addRow(row));
   }
 
+  const matrixSheetIds = new Set<number>();
   if (exportSheet("matrix")) {
-    const matrix = workbook.addWorksheet("尺码矩阵");
-    matrix.getColumn(1).width = 26;
-    for (const table of data.sizeMatrices) {
-      matrix.addRow([`${table.productTitle}（${table.productType}）`]).font = { bold: true, size: 13 };
-      const headerRow = matrix.addRow(["Color", ...table.sizeColumns, "Qty"]);
-      headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
-      headerRow.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF263653" } };
-      for (const row of table.rows) {
-        matrix.addRow([row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
-      }
-      matrix.addRow(["Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]).font = { bold: true };
-      matrix.addRow([]);
+    if (data.sizeMatrices.length === 0) {
+      const empty = workbook.addWorksheet("尺码矩阵");
+      empty.addRow(["当前筛选条件下没有可统计的颜色与尺码数据。"]);
+      matrixSheetIds.add(empty.id);
     }
-    if (data.sizeMatrices.length === 0) matrix.addRow(["当前筛选条件下没有可统计的颜色与尺码数据。"]);
+    for (const table of data.sizeMatrices) {
+      const base = table.productTitle.replace(/[[\]:*?/\\]/g, " ").trim().slice(0, 26) || "商品";
+      let sheetName = base;
+      let suffix = 2;
+      while (workbook.getWorksheet(sheetName)) sheetName = `${base}-${suffix++}`;
+      const sheet = workbook.addWorksheet(sheetName);
+      matrixSheetIds.add(sheet.id);
+      sheet.getColumn(1).width = 26;
+      for (let index = 2; index <= table.sizeColumns.length + 2; index += 1) sheet.getColumn(index).width = 11;
+
+      sheet.addRow([`${table.productTitle}（${table.productType}）`]).font = { bold: true, size: 14 };
+      sheet.addRow([`${table.orderCount} 单合并 · Production order: ${table.grandTotal} units`]).font = { size: 10, color: { argb: "FF6D7175" } };
+      sheet.addRow([]);
+
+      const summaryHeader = sheet.addRow(["Color", ...table.sizeColumns, "Qty"]);
+      summaryHeader.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      summaryHeader.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF263653" } };
+      for (const row of table.rows) {
+        sheet.addRow([row.color, ...table.sizeColumns.map((size) => row.cells[size] || ""), row.total]);
+      }
+      sheet.addRow(["Total", ...table.sizeColumns.map((size) => table.columnTotals[size]), table.grandTotal]).font = { bold: true };
+    }
   }
 
   if (exportSheet("customers")) {
@@ -104,7 +118,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 
   for (const sheet of workbook.worksheets) {
-    if (sheet.name === "尺码矩阵") continue;
+    if (matrixSheetIds.has(sheet.id)) continue;
     sheet.views = [{ state: "frozen", ySplit: 1 }];
     sheet.autoFilter = { from: "A1", to: `${sheet.getColumn(sheet.columnCount).letter}${Math.max(1, sheet.rowCount)}` };
     const header = sheet.getRow(1);

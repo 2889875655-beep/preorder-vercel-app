@@ -102,6 +102,7 @@ export type SizeMatrix = {
   productType: string;
   sizeColumns: string[];
   rows: Array<{ color: string; cells: Record<string, number>; total: number }>;
+  orderCount: number;
   columnTotals: Record<string, number>;
   grandTotal: number;
 };
@@ -219,6 +220,7 @@ export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
     productType: string;
     colors: Map<string, Map<string, number>>;
     sizes: Set<string>;
+    orders: Set<string>;
   }>();
 
   for (const line of lines) {
@@ -227,6 +229,7 @@ export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
       productType: line.productType,
       colors: new Map<string, Map<string, number>>(),
       sizes: new Set<string>(),
+      orders: new Set<string>(),
     };
     const color = line.color || "未标注颜色";
     const size = line.size || "未标注尺码";
@@ -234,6 +237,7 @@ export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
     cells.set(size, (cells.get(size) || 0) + line.productionQuantity);
     product.colors.set(color, cells);
     product.sizes.add(size);
+    product.orders.add(line.orderId);
     products.set(line.productId, product);
   }
 
@@ -258,6 +262,7 @@ export function buildSizeMatrices(lines: OrderLine[]): SizeMatrix[] {
       productType: product.productType,
       sizeColumns,
       rows,
+      orderCount: product.orders.size,
       columnTotals,
       grandTotal: rows.reduce((sum, row) => sum + row.total, 0),
     };

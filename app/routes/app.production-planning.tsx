@@ -93,7 +93,7 @@ export default function ProductionPlanningPage() {
             <legend>导出工作表</legend>
             <label><input type="checkbox" name="sheets" value="summary" defaultChecked /> 产品分类汇总</label>
             <label><input type="checkbox" name="sheets" value="products" defaultChecked /> 产品 / SKU 明细</label>
-            <label><input type="checkbox" name="sheets" value="matrix" defaultChecked /> 颜色 × 尺码矩阵</label>
+            <label><input type="checkbox" name="sheets" value="matrix" defaultChecked /> 颜色 × 尺码矩阵（每商品一表）</label>
             <label><input type="checkbox" name="sheets" value="customers" defaultChecked /> 客户订购分类明细</label>
             <label><input type="checkbox" name="sheets" value="raw" defaultChecked /> 订单原始明细</label>
           </fieldset>
@@ -145,12 +145,12 @@ export default function ProductionPlanningPage() {
       </section>
 
       <section className="pp-panel">
-        <div className="pp-panel-heading"><div><h2>颜色 × 尺码生产汇总</h2><p>相同商品的所有客户订单合并为一张矩阵表，格子为尺码数量合计</p></div><span className="pp-count">{report.sizeMatrices.length} 个商品</span></div>
+        <div className="pp-panel-heading"><div><h2>颜色 × 尺码生产汇总</h2><p>同一商品下所有订单的同色同尺码数量合并为一张表，再交给工厂排产</p></div><span className="pp-count">{report.sizeMatrices.length} 个商品</span></div>
         {report.sizeMatrices.length ? report.sizeMatrices.map((matrix) => (
           <div className="pp-matrix" key={matrix.productId}>
             <div className="pp-matrix-heading">
               <div><strong>{matrix.productTitle}</strong><span>{matrix.productType}</span></div>
-              <span className="pp-matrix-total">Production order: {matrix.grandTotal.toLocaleString("zh-CN")} units</span>
+              <span className="pp-matrix-total">{matrix.orderCount} 单 · Production order: {matrix.grandTotal.toLocaleString("zh-CN")} units</span>
             </div>
             <div className="pp-table-wrap">
               <table>
