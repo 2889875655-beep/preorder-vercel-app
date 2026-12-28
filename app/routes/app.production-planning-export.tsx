@@ -1,7 +1,7 @@
 import type { LoaderFunctionArgs } from "react-router";
 import ExcelJS from "exceljs";
 import { authenticate } from "../shopify.server";
-import { fetchProductionReport, filterReportByProductType } from "../lib/production-planning.server";
+import { buildSizeMatrices, fetchProductionReport, filterReportByProductType } from "../lib/production-planning.server";
 
 export async function loader({ request }: LoaderFunctionArgs) {
   const { admin, session } = await authenticate.admin(request);
@@ -16,9 +16,21 @@ export async function loader({ request }: LoaderFunctionArgs) {
   });
   const selectedType = url.searchParams.get("productType") || undefined;
   const data = filterReportByProductType(report, selectedType);
+  const productId = url.searchParams.get("productId") || undefined;
+  const colors = url.searchParams.getAll("color").filter(Boolean);
+  const sizes = url.searchParams.getAll("size").filter(Boolean);
+  const scopedLines = productId ? data.lines.filter((line) =>
+    line.productId === productId &&
+    (colors.length === 0 || colors.includes(line.color || "未标注颜色")) &&
+    (sizes.length === 0 || sizes.includes(line.size || "未标注尺码")),
+  ) : data.lines;
+  const matrices = productId
+    ? buildSizeMatrices(scopedLines).filter((table) => table.productId === productId)
+    : data.sizeMatrices;
   const sheets = new Set(url.searchParams.getAll("sheets"));
   const exportAllSheets = sheets.size === 0;
-  const exportSheet = (name: string) => exportAllSheets || sheets.has(name);
+  // 指定产品时只导出该产品的合并生产表，避免混入整张报表的其他工作表。
+  const exportSheet = (name: string) => (productId ? name === "matrix" : exportAllSheets || sheets.has(name));
   const limit = url.searchParams.get("range") === "30" ? 30 : undefined;
 
   const workbook = new ExcelJS.Workbook();
@@ -56,12 +68,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
 
   const matrixSheetIds = new Set<number>();
   if (exportSheet("matrix")) {
-    if (data.sizeMatrices.length === 0) {
+    if (matrices.length === 0) {
       const empty = workbook.addWorksheet("尺码矩阵");
       empty.addRow(["当前筛选条件下没有可统计的颜色与尺码数据。"]);
       matrixSheetIds.add(empty.id);
     }
-    for (const table of data.sizeMatrices) {
+    for (const table of matrices) {
       const base = table.productTitle.replace(/[[\]:*?/\\]/g, " ").trim().slice(0, 26) || "商品";
       let sheetName = base;
       let suffix = 2;
@@ -132,11 +144,17 @@ export async function loader({ request }: LoaderFunctionArgs) {
   }
 
   const buffer = await workbook.xlsx.writeBuffer();
-  const filename = `shopify-production-plan-${data.filters.from}-to-${data.filters.to}.xlsx`;
+  const productSlug = productId
+    ? (matrices[0]?.productTitle || "product").replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)
+    : "";
+  const filename = productId
+    ? `production-order-${productSlug}-${data.filters.from}-to-${data.filters.to}.xlsx`
+    : `shopify-production-plan-${data.filters.from}-to-${data.filters.to}.xlsx`;
   return new Response(buffer, {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      "Content-Disposition": `attachment; filename="${filename}"`,
+      // 商品名可能含中文，HTTP 头需 ASCII 兜底 + RFC 5987 编码。
+      "Content-Disposition": `attachment; filename="${filename.replace(/[^\x20-\x7E]+/g, "_")}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
       "Cache-Control": "no-store",
     },
   });

@@ -1,3 +1,4 @@
+import { useMemo, useState } from "react";
 import { useLoaderData } from "react-router";
 import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
@@ -25,9 +26,44 @@ function dateText(value: string) {
   return `${year}年${month}月${day}日`;
 }
 
+const SIZE_SORT = ["3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
+
+function sortSizes(sizes: string[]) {
+  const rank = (size: string) => {
+    const index = SIZE_SORT.indexOf(size.split("/")[0].trim().toUpperCase());
+    return index === -1 ? SIZE_SORT.length : index;
+  };
+  return [...sizes].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
 export default function ProductionPlanningPage() {
   const { report, availableProductTypes, selectedType } = useLoaderData<typeof loader>();
+  const [exportProductId, setExportProductId] = useState("");
 
+  const productOptions = useMemo(() => {
+    const map = new Map<string, { productId: string; productTitle: string; productType: string; colors: string[]; sizes: string[]; orderIds: Set<string> }>();
+    for (const line of report.lines) {
+      const entry = map.get(line.productId) || {
+        productId: line.productId,
+        productTitle: line.productTitle,
+        productType: line.productType,
+        colors: [],
+        sizes: [],
+        orderIds: new Set<string>(),
+      };
+      const color = line.color || "未标注颜色";
+      const size = line.size || "未标注尺码";
+      if (!entry.colors.includes(color)) entry.colors.push(color);
+      if (!entry.sizes.includes(size)) entry.sizes.push(size);
+      entry.orderIds.add(line.orderId);
+      map.set(line.productId, entry);
+    }
+    return [...map.values()]
+      .map((entry) => ({ ...entry, sizes: sortSizes(entry.sizes) }))
+      .sort((a, b) => a.productTitle.localeCompare(b.productTitle));
+  }, [report.lines]);
+
+  const exportProduct = productOptions.find((option) => option.productId === exportProductId);
   return (
     <main className="pp-page">
       <style>{styles}</style>
@@ -37,15 +73,110 @@ export default function ProductionPlanningPage() {
           <h1>预售生产排单</h1>
           <p className="pp-muted">按 Product Type 自动归类订单，并汇总产品、SKU 与客户订购数量。</p>
         </div>
-        <button
-          className="pp-button pp-button-primary"
-          type="button"
-          onClick={() => {
-            const dialog = document.getElementById("export-dialog") as HTMLDialogElement | null;
-            dialog?.showModal();
-          }}
-        >导出 Excel</button>
+        <div className="pp-header-actions">
+          <button
+            className="pp-button pp-button-primary"
+            type="button"
+            onClick={() => {
+              const dialog = document.getElementById("product-export-dialog") as HTMLDialogElement | null;
+              dialog?.showModal();
+            }}
+          >按产品导出</button>
+          <button
+            className="pp-button"
+            type="button"
+            onClick={() => {
+              const dialog = document.getElementById("export-dialog") as HTMLDialogElement | null;
+              dialog?.showModal();
+            }}
+          >导出 Excel</button>
+        </div>
       </header>
+
+      <dialog id="product-export-dialog" className="pp-export-dialog">
+        <form
+          method="dialog"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const formData = new FormData(event.currentTarget);
+            const productId = String(formData.get("productId") || "");
+            if (!productId) {
+              alert("请先选择产品");
+              return;
+            }
+            const colors = formData.getAll("color").map(String);
+            const sizes = formData.getAll("size").map(String);
+            if (colors.length === 0) {
+              alert("请至少勾选一个颜色");
+              return;
+            }
+            if (sizes.length === 0) {
+              alert("请至少勾选一个尺码");
+              return;
+            }
+
+            const params = new URLSearchParams();
+            params.set("from", report.filters.from);
+            params.set("to", report.filters.to);
+            if (report.filters.orderTag) params.set("orderTag", report.filters.orderTag);
+            if (selectedType) params.set("productType", selectedType);
+            params.set("productId", productId);
+            params.set("sheets", "matrix");
+            colors.forEach((color) => params.append("color", color));
+            sizes.forEach((size) => params.append("size", size));
+
+            const productTitle = (exportProduct?.productTitle || "product").replace(/\s+/g, "_");
+            fetch(`/app/production-planning-export?${params.toString()}`)
+              .then(async (response) => {
+                if (!response.ok) throw new Error(`导出失败（HTTP ${response.status}）`);
+                const blob = await response.blob();
+                const downloadUrl = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = downloadUrl;
+                link.download = `production-order-${productTitle}-${report.filters.from}-to-${report.filters.to}.xlsx`;
+                document.body.appendChild(link);
+                link.click();
+                link.remove();
+                URL.revokeObjectURL(downloadUrl);
+              })
+              .catch((error) => alert(error instanceof Error ? error.message : "导出失败"));
+
+            event.currentTarget.closest("dialog")?.close();
+          }}
+        >
+          <div className="pp-export-heading">
+            <div><h2>按产品导出生产单</h2><p>选定产品与颜色、尺码后导出，一张表只包含该产品的合并数量。</p></div>
+            <button type="button" className="pp-export-close" onClick={(event) => event.currentTarget.closest("dialog")?.close()} aria-label="关闭">×</button>
+          </div>
+          <label className="pp-export-select">产品 / 款式
+            <select name="productId" value={exportProductId} onChange={(event) => setExportProductId(event.target.value)}>
+              <option value="">请选择产品</option>
+              {productOptions.map((option) => <option key={option.productId} value={option.productId}>{option.productTitle}（{option.productType}）</option>)}
+            </select>
+          </label>
+          {exportProduct ? (
+            <div key={exportProduct.productId}>
+              <fieldset>
+                <legend>颜色（默认全选）</legend>
+                <div className="pp-export-checks">
+                  {exportProduct.colors.map((color) => <label key={color}><input type="checkbox" name="color" value={color} defaultChecked />{color}</label>)}
+                </div>
+              </fieldset>
+              <fieldset>
+                <legend>尺寸（默认全选）</legend>
+                <div className="pp-export-checks">
+                  {exportProduct.sizes.map((size) => <label key={size}><input type="checkbox" name="size" value={size} defaultChecked />{size}</label>)}
+                </div>
+              </fieldset>
+              <p className="pp-export-hint">当前筛选区间内该产品共 {exportProduct.orderIds.size} 单</p>
+            </div>
+          ) : <p className="pp-export-hint">先选择产品，再按颜色与尺码筛选要导出的数量。</p>}
+          <div className="pp-export-actions">
+            <button type="button" className="pp-button" onClick={(event) => event.currentTarget.closest("dialog")?.close()}>取消</button>
+            <button type="submit" className="pp-button pp-button-primary">导出该产品</button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog id="export-dialog" className="pp-export-dialog">
         <form
@@ -222,6 +353,6 @@ function CollapsedTable({ title, rows, type }: { title: string; rows: CollapsedR
 }
 
 const styles = `
-.pp-export-dialog{width:min(520px,calc(100vw - 32px));border:1px solid #dfe2e5;border-radius:14px;padding:0;box-shadow:0 20px 50px rgba(32,34,35,.18)}.pp-export-dialog::backdrop{background:rgba(32,34,35,.38)}.pp-export-dialog form{padding:20px}.pp-export-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px}.pp-export-heading h2{font-size:18px;margin:0 0 5px}.pp-export-heading p{font-size:13px;color:#6d7175;margin:0}.pp-export-close{border:0;background:none;font-size:24px;line-height:1;color:#6d7175;cursor:pointer}.pp-export-dialog fieldset{border:1px solid #e3e5e7;border-radius:10px;margin:0 0 14px;padding:12px 14px}.pp-export-dialog legend{font-size:13px;font-weight:700;padding:0 6px}.pp-export-dialog fieldset label{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px}.pp-export-actions{display:flex;justify-content:flex-end;gap:10px}
+.pp-export-dialog{width:min(520px,calc(100vw - 32px));border:1px solid #dfe2e5;border-radius:14px;padding:0;box-shadow:0 20px 50px rgba(32,34,35,.18)}.pp-export-dialog::backdrop{background:rgba(32,34,35,.38)}.pp-export-dialog form{padding:20px}.pp-export-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px}.pp-export-heading h2{font-size:18px;margin:0 0 5px}.pp-export-heading p{font-size:13px;color:#6d7175;margin:0}.pp-export-close{border:0;background:none;font-size:24px;line-height:1;color:#6d7175;cursor:pointer}.pp-export-dialog fieldset{border:1px solid #e3e5e7;border-radius:10px;margin:0 0 14px;padding:12px 14px}.pp-export-dialog legend{font-size:13px;font-weight:700;padding:0 6px}.pp-export-dialog fieldset label{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px}.pp-export-actions{display:flex;justify-content:flex-end;gap:10px}.pp-header-actions{display:flex;flex-wrap:wrap;gap:10px}.pp-export-select{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;color:#50565b;margin-bottom:14px}.pp-export-select select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;min-height:38px;background:#fff;color:#202223;font-size:13px}.pp-export-checks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 10px;max-height:160px;overflow:auto}.pp-export-hint{font-size:12px;color:#6d7175;margin:0 0 14px}
 .pp-collapsed{border-top:1px solid #eceeef}.pp-collapsed summary{padding:12px 16px;color:#2c6ecb;font-size:13px;font-weight:650;cursor:pointer;list-style-position:inside}.pp-collapsed[open] summary{border-bottom:1px solid #eceeef}.pp-collapsed .pp-table-wrap{max-height:420px;overflow:auto}.pp-collapsed table{min-width:700px}.pp-page{max-width:1440px;margin:0 auto;padding:28px;color:#202223;font-family:inherit}.pp-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:22px}.pp-header h1{font-size:28px;line-height:1.2;margin:4px 0 8px;font-weight:700}.pp-eyebrow{font-size:11px;letter-spacing:.12em;color:#697077;font-weight:700;margin:0}.pp-muted,.pp-panel-heading p{color:#6d7175;font-size:13px;margin:0}.pp-button{display:inline-flex;align-items:center;justify-content:center;border:1px solid #c9cccf;border-radius:9px;padding:10px 16px;background:white;color:#202223;text-decoration:none;font-weight:650;cursor:pointer;white-space:nowrap}.pp-button-primary{background:#202a44;border-color:#202a44;color:white}.pp-filter{display:flex;flex-wrap:wrap;align-items:end;gap:12px;padding:16px;background:#f6f7f8;border:1px solid #e3e5e7;border-radius:12px;margin-bottom:18px}.pp-filter label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:650;color:#50565b;min-width:170px}.pp-filter input,.pp-filter select{border:1px solid #c9cccf;border-radius:8px;padding:9px 10px;background:#fff;color:#202223;min-height:38px}.pp-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}.pp-metric{border:1px solid #e3e5e7;border-radius:12px;background:white;padding:16px}.pp-metric span{display:block;color:#6d7175;font-size:12px;margin-bottom:7px}.pp-metric strong{font-size:26px;font-weight:720;font-variant-numeric:tabular-nums}.pp-panel{border:1px solid #e3e5e7;border-radius:12px;background:white;margin:0 0 16px;overflow:hidden}.pp-panel-heading{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-bottom:1px solid #eceeef;gap:12px}.pp-panel-heading h2{font-size:17px;margin:0 0 5px}.pp-count{font-size:12px;color:#5d646a;background:#f1f2f3;padding:5px 9px;border-radius:999px}.pp-table-wrap{overflow-x:auto} .pp-page table{width:100%;border-collapse:collapse;min-width:700px}.pp-page th,.pp-page td{padding:12px 16px;text-align:left;border-bottom:1px solid #f0f1f2;font-size:13px;white-space:nowrap}.pp-page th{font-size:11px;color:#686f75;background:#fafbfb;font-weight:700}.pp-page tr:last-child td{border-bottom:0}.pp-number{text-align:right!important;font-variant-numeric:tabular-nums}.pp-quantity{font-weight:750;color:#1d5f46}.pp-empty{text-align:center!important;color:#8a9095;padding:26px!important}.pp-warning{border:1px solid #e7c46b;background:#fff8e6;color:#654b12;border-radius:9px;padding:12px 14px;margin-bottom:16px;font-size:13px}.pp-footer{font-size:12px;color:#7b8186;padding:4px 2px 16px}.pp-matrix{border-bottom:1px solid #eceeef}.pp-matrix:last-of-type{border-bottom:0}.pp-matrix-heading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px 16px;padding:14px 18px;background:#fbfbfc}.pp-matrix-heading strong{font-size:15px}.pp-matrix-heading div span{margin-left:10px;font-size:12px;color:#6d7175}.pp-matrix-total{font-size:12px;font-weight:700;color:#202a44;letter-spacing:.02em}.pp-matrix table th,.pp-matrix table td{text-align:center;border-right:1px solid #f0f1f2}.pp-matrix table th:first-child,.pp-matrix table td:first-child{text-align:left}.pp-matrix tfoot td{background:#f6f7f8;font-weight:700;border-top:2px solid #d7dbdf;border-bottom:0}@media(max-width:760px){.pp-page{padding:16px}.pp-header{align-items:flex-start;flex-direction:column}.pp-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pp-metric strong{font-size:22px}}
 `;
