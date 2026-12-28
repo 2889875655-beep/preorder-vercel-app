@@ -107,6 +107,12 @@ export type SizeMatrix = {
   grandTotal: number;
 };
 
+export type ProductFilter = {
+  productId: string;
+  colors: string[];
+  sizes: string[];
+};
+
 export type ProductionReport = {
   filters: ReportFilters;
   orderCount: number;
@@ -117,6 +123,7 @@ export type ProductionReport = {
   products: ProductSummary[];
   customerTypes: CustomerTypeSummary[];
   sizeMatrices: SizeMatrix[];
+  productFilters: ProductFilter[];
   lines: OrderLine[];
 };
 
@@ -191,9 +198,10 @@ function escapeSearchTerm(value: string): string {
   return value;
 }
 
-const COLOR_OPTION = /colou?r|颜色|顏色/i;
-const SIZE_OPTION = /size|尺码|尺碼|码数|碼數/i;
+const COLOR_OPTION = /colou?r|颜色|顏色|色彩/i;
+const SIZE_OPTION = /size|尺寸|尺码|尺碼|码数|碼數|尺数|尺數/i;
 const SIZE_ORDER = ["3XS", "2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL"];
+const SIZE_TOKEN = /^(?:[2-5]?X?[SL]|XS|S|M|L|XL|XXL|3XL|4XL|5XL|均码|均碼|one\s?size|free\s?size)$/i;
 
 function normalizeSize(value: string): string {
   return value.split("/")[0].trim().toUpperCase();
@@ -204,12 +212,55 @@ function sizeRank(value: string): number {
   return index === -1 ? SIZE_ORDER.length : index;
 }
 
+function looksLikeSize(value: string): boolean {
+  return SIZE_TOKEN.test(value.split("/")[0].trim());
+}
+
 function readVariantOptions(options?: Array<{ name: string; value: string }>) {
   let color = "";
   let size = "";
   for (const option of options || []) {
     if (!color && COLOR_OPTION.test(option.name)) color = option.value.trim();
     if (!size && SIZE_OPTION.test(option.name)) size = option.value.trim();
+  }
+  return { color, size };
+}
+
+// REST 兜底或选项名不标准时，退回变体标题解析：`Bikini/70110 / XS` → 颜色 + 尺码。
+function parseVariantTitle(variantTitle: string) {
+  const segments = variantTitle.split(/\s+\/\s+|\s*\|\s*/).map((part) => part.trim()).filter(Boolean);
+  const last = segments[segments.length - 1];
+  if (segments.length >= 2 && looksLikeSize(last)) {
+    return { color: segments.slice(0, -1).join(" / "), size: last };
+  }
+  return { color: "", size: "" };
+}
+
+// 标题也拆不出来时，按 SKU 尾段的尺码编码兜底，例如 70110-BLK-XS。
+function parseSku(sku: string) {
+  const parts = sku.split(/[-_/]/).map((part) => part.trim()).filter(Boolean);
+  const last = parts[parts.length - 1];
+  if (parts.length >= 2 && last && looksLikeSize(last)) {
+    return { color: parts.slice(0, -1).join("-"), size: last };
+  }
+  return { color: "", size: "" };
+}
+
+function readVariantDetail(detail: {
+  options?: Array<{ name: string; value: string }>;
+  variantTitle: string;
+  sku: string;
+}) {
+  let { color, size } = readVariantOptions(detail.options);
+  if (!color || !size) {
+    const parsed = parseVariantTitle(detail.variantTitle);
+    color = color || parsed.color;
+    size = size || parsed.size;
+  }
+  if (!color || !size) {
+    const parsed = parseSku(detail.sku);
+    color = color || parsed.color;
+    size = size || parsed.size;
   }
   return { color, size };
 }
@@ -314,6 +365,49 @@ async function fetchAllLineItems(admin: GraphqlClient, order: ShopifyOrder): Pro
     cursor = connection.pageInfo.endCursor;
   }
   return items;
+}
+
+const PRODUCT_OPTIONS_QUERY = `#graphql
+  query ProductionPlannerProductOptions($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on Product {
+        id
+        options { name optionValues { name } }
+      }
+    }
+  }
+}`;
+
+// 读取商品自身配置的颜色/尺码选项，保证筛选下拉能列出该商品已设置的全部选项。
+async function fetchConfiguredOptions(admin: GraphqlClient, productIds: string[]) {
+  const configured = new Map<string, { colors: string[]; sizes: string[] }>();
+  const ids = productIds.filter((id) => id.startsWith("gid://shopify/Product/"));
+  for (let index = 0; index < ids.length; index += 50) {
+    try {
+      const response = await admin.graphql(PRODUCT_OPTIONS_QUERY, {
+        variables: { ids: ids.slice(index, index + 50) },
+      });
+      const json = await readJson<{
+        data?: { nodes?: Array<{ id?: string; options?: Array<{ name: string; optionValues?: Array<{ name: string }> }> }> };
+      }>(response);
+      for (const node of json.data?.nodes || []) {
+        if (!node?.id || !node.options) continue;
+        let colors: string[] = [];
+        let sizes: string[] = [];
+        for (const option of node.options) {
+          const values = (option.optionValues || []).map((value) => value.name).filter(Boolean);
+          if (colors.length === 0 && COLOR_OPTION.test(option.name)) colors = values;
+          if (sizes.length === 0 && SIZE_OPTION.test(option.name)) sizes = [...values].sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
+        }
+        configured.set(node.id, { colors, sizes });
+      }
+    } catch (error) {
+      // 选项读取失败不影响报表本身，退回按订单明细推导。
+      console.error("读取商品选项失败：", error);
+      break;
+    }
+  }
+  return configured;
 }
 
 type RestLineItem = {
@@ -465,7 +559,13 @@ export async function fetchProductionReport(
     for (const item of items) {
       const productionQuantity = Math.max(0, Number(item.currentQuantity ?? 0));
       if (productionQuantity <= 0) continue;
-      const { color, size } = readVariantOptions(item.variant?.selectedOptions);
+      const variantTitle = item.variant?.title || item.variantTitle || "默认规格";
+      const sku = item.variant?.sku || item.sku || "未设置 SKU";
+      const { color, size } = readVariantDetail({
+        options: item.variant?.selectedOptions,
+        variantTitle,
+        sku,
+      });
       lines.push({
         orderId: order.id,
         orderName: order.name,
@@ -475,8 +575,8 @@ export async function fetchProductionReport(
         productType: item.product?.productType?.trim() || "未设置 Product Type",
         productId: item.product?.id || `deleted:${item.title}`,
         productTitle: item.product?.title || item.title || item.name,
-        variantTitle: item.variant?.title || item.variantTitle || "默认规格",
-        sku: item.variant?.sku || item.sku || "未设置 SKU",
+        variantTitle,
+        sku,
         color,
         size,
         orderedQuantity: Number(item.quantity || 0),
@@ -559,6 +659,21 @@ export async function fetchProductionReport(
     quantity: value.quantity,
   })).sort((a, b) => a.customerName.localeCompare(b.customerName) || a.productType.localeCompare(b.productType));
 
+  const productIds = [...new Set(lines.map((line) => line.productId))];
+  const configuredOptions = await fetchConfiguredOptions(admin, productIds);
+  const productFilters: ProductFilter[] = productIds.map((productId) => {
+    const productLines = lines.filter((line) => line.productId === productId);
+    const configured = configuredOptions.get(productId);
+    const derivedColors = [...new Set(productLines.map((line) => line.color || "未标注颜色"))];
+    const derivedSizes = [...new Set(productLines.map((line) => line.size || "未标注尺码"))]
+      .sort((a, b) => sizeRank(a) - sizeRank(b) || a.localeCompare(b));
+    return {
+      productId,
+      colors: configured?.colors.length ? configured.colors : derivedColors,
+      sizes: configured?.sizes.length ? configured?.sizes : derivedSizes,
+    };
+  });
+
   return {
     filters,
     orderCount: activeOrders.size,
@@ -569,6 +684,7 @@ export async function fetchProductionReport(
     products,
     customerTypes,
     sizeMatrices: buildSizeMatrices(lines),
+    productFilters,
     lines: lines.sort((a, b) => a.productType.localeCompare(b.productType) || a.productTitle.localeCompare(b.productTitle) || a.customerName.localeCompare(b.customerName)),
   };
 }
@@ -578,6 +694,7 @@ export function filterReportByProductType(report: ProductionReport, productType?
   const lines = report.lines.filter((line) => line.productType === productType);
   const lineOrderIds = new Set(lines.map((line) => line.orderId));
   const lineCustomerIds = new Set(lines.map((line) => line.customerId));
+  const lineProductIds = new Set(lines.map((line) => line.productId));
   return {
     ...report,
     orderCount: lineOrderIds.size,
@@ -588,6 +705,7 @@ export function filterReportByProductType(report: ProductionReport, productType?
     products: report.products.filter((row) => row.productType === productType),
     customerTypes: report.customerTypes.filter((row) => row.productType === productType),
     sizeMatrices: buildSizeMatrices(lines),
+    productFilters: report.productFilters.filter((row) => lineProductIds.has(row.productId)),
     lines,
   };
 }

@@ -41,6 +41,7 @@ export default function ProductionPlanningPage() {
   const [exportProductId, setExportProductId] = useState("");
 
   const productOptions = useMemo(() => {
+    const configured = new Map(report.productFilters.map((row) => [row.productId, row]));
     const map = new Map<string, { productId: string; productTitle: string; productType: string; colors: string[]; sizes: string[]; orderIds: Set<string> }>();
     for (const line of report.lines) {
       const entry = map.get(line.productId) || {
@@ -59,11 +60,23 @@ export default function ProductionPlanningPage() {
       map.set(line.productId, entry);
     }
     return [...map.values()]
-      .map((entry) => ({ ...entry, sizes: sortSizes(entry.sizes) }))
+      .map((entry) => {
+        // 优先用商品后台已设置的颜色/尺码选项，取不到时退回订单里出现过的值。
+        const options = configured.get(entry.productId);
+        return {
+          ...entry,
+          colors: options?.colors.length ? options.colors : entry.colors,
+          sizes: options?.sizes.length ? options.sizes : sortSizes(entry.sizes),
+        };
+      })
       .sort((a, b) => a.productTitle.localeCompare(b.productTitle));
-  }, [report.lines]);
+  }, [report.lines, report.productFilters]);
 
   const exportProduct = productOptions.find((option) => option.productId === exportProductId);
+  const unresolvedLines = useMemo(
+    () => report.lines.filter((line) => !line.color || !line.size),
+    [report.lines],
+  );
   return (
     <main className="pp-page">
       <style>{styles}</style>
@@ -257,6 +270,12 @@ export default function ProductionPlanningPage() {
 
       {report.unclassifiedQuantity > 0 && (
         <div className="pp-warning">有 {report.unclassifiedQuantity.toLocaleString("zh-CN")} 件商品没有设置 Product Type，已归入“未设置 Product Type”。建议在 Shopify 商品后台补齐分类。</div>
+      )}
+
+      {unresolvedLines.length > 0 && (
+        <div className="pp-warning">
+          有 {unresolvedLines.length} 行没有解析到颜色或尺码，已归入“未标注颜色 / 未标注尺码”。样例：{unresolvedLines.slice(0, 3).map((line) => `${line.productTitle}｜规格「${line.variantTitle}」｜SKU「${line.sku}」`).join("；")}。如果该商品的变体选项名不是 Color / Size，把实际选项名告诉我即可补齐。
+        </div>
       )}
 
       <section className="pp-panel">
